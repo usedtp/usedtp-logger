@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.4
+- Self-test `t.combat()` makes the combat tracker show the sandbox combat, and switches back afterwards. Core records token movement only for the combat the tracker shows, so another started combat in the world (for example one not linked to a scene) broke movement tests.
+
 ## 1.1.3
 - MIT LICENSE added and shipped in the release. No code changes.
 

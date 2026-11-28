@@ -154,6 +154,11 @@ export class TestContext {
       tokenId: t.id, sceneId: scene.id, actorId: t.actorId, initiative: 100 - i
     })));
     await combat.startCombat();
+    // Core records token movement only for the combat the tracker shows. Another started combat in the world
+    // (for example one not linked to a scene) can be shown instead, so show this one and switch back afterwards.
+    const shown = ui.combat?.viewed ?? null;
+    if (game.combat?.id !== combat.id) ui.combat?.initialize?.({ combat, render: false });
+    this.restore.push(() => ui.combat?.initialize?.({ combat: shown, render: true }));
     return combat;
   }
 
