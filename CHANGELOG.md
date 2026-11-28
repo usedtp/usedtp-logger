@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.3
+- MIT LICENSE added and shipped in the release. No code changes.
+
 ## 1.1.2
 - Self-tests turn off manual dice entry in the GM's browser while they run (Physical Dice Rolls "Manual Roll Mode", core manual dice), then restore it. Before, a test roll waited for someone to type a die result.
 
