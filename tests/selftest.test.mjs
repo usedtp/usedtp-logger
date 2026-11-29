@@ -38,8 +38,12 @@ globalThis.Hooks = {
   off: (name, id) => hooks.delete(id),
   call: (name, ...a) => { for (const h of hooks.values()) if (h.name === name) h.fn(...a); }
 };
+globalThis.Folder = { create: async d => ({ id: "folder1", ...d, delete: async () => {} }) };
+let actorCount = 0;
+globalThis.Actor = { create: async d => ({ id: `actor${++actorCount}`, ...d, delete: async () => {} }) };
 globalThis.ChatMessage = { implementation: { create: async d => { whispers.push(d); return d; } } };
 
+const { flush } = await import("../scripts/core.mjs");
 const selfTest = await import("../scripts/selftest.mjs");
 selfTest.registerSettings();
 const logged = () => uploads.flatMap(u => u.body);
@@ -103,4 +107,39 @@ test("another browser holding the lock stops this one", async () => {
   const r = await selfTest.runPending({ force: true });
   assert.equal(r.length, 0);
   assert.equal(ran, false);
+});
+
+test("the lock is released after a run, so a reload can run again; a skipped run is logged", async () => {
+  await game.settings.set("usedtp-logger", "selfTestLock", {});
+  selfTest.register("mod-f", async t => { await t.step("ok", async () => t.ok(true)); });
+  await selfTest.runPending({ force: true });
+  assert.deepEqual(store.get("usedtp-logger.selfTestLock"), {}, "released");
+
+  // A new page load has a new client id. It must be able to claim straight away.
+  const reloaded = await import("../scripts/selftest.mjs?reload");
+  let ran = 0;
+  reloaded.register("mod-f", async () => { ran++; });
+  await reloaded.runPending({ force: true });
+  assert.equal(ran, 1, "runs after a reload");
+
+  const held = { client: "other", at: Date.now() };
+  await game.settings.set("usedtp-logger", "selfTestLock", held);
+  assert.equal((await selfTest.runPending({ force: true })).length, 0);
+  assert.deepEqual(store.get("usedtp-logger.selfTestLock"), held, "another browser's lock is left alone");
+  await flush();
+  assert.ok(logged().some(e => e.level === "warn" && /self-test run skipped/.test(e.msg)), "warning logged");
+});
+
+test("a card about a sandbox actor that arrives after the suite ended is removed", async () => {
+  let actorId;
+  selfTest.register("mod-g", async t => {
+    actorId = (await t.actor({ name: "Test Caster", type: "npc" })).id;
+    await t.step("ok", async () => t.ok(true));
+  });
+  await selfTest.runSuite("mod-g");
+  Hooks.call("createChatMessage", { id: "late1", author: { id: "gm1" }, speaker: { actor: actorId } });
+  Hooks.call("createChatMessage", { id: "keep1", author: { id: "gm1" }, speaker: { actor: "someone-else" } });
+  await new Promise(r => setImmediate(r));
+  assert.ok(deleted.includes("msg:late1"), "late sandbox card removed");
+  assert.ok(!deleted.includes("msg:keep1"), "other cards kept");
 });

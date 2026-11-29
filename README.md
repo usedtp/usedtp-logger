@@ -38,6 +38,7 @@ Each usedtp module can register live tests. When a module's version changes, the
 - Test chat cards are GM-only and removed afterwards.
 - Failures show in usedtp Logs under the module's name. A summary is whispered to the GM.
 - A suite that skips itself (for example, because a needed module is off) runs again on the next load.
+- Only one browser runs the tests at a time. The lock is released when the run ends. If the page is reloaded during a run, the lock expires after 10 minutes.
 - Turn it off with the setting "Run self-tests after updates". Run all suites now from a macro: `UsedtpLogger.selfTest.run({ force: true })`.
 
 For module code:
