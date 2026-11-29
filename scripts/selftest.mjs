@@ -30,6 +30,27 @@ const STEP_TIMEOUT_MS = 30000;
 const FOLDER = "usedtp self-test";
 const CLIENT = Math.random().toString(36).slice(2, 10);
 let running = false;
+/*
+ * Ids of every actor a suite made in this browser. A module can post a card about a sandbox actor late (after a
+ * debounce or a compendium lookup), when the suite and its cleanup are over. This list is kept until the page
+ * reloads, so such a card is removed whenever it arrives.
+ */
+const sandboxActors = new Set();
+let sweeping = false;
+
+function sweepSandboxCards() {
+  if (sweeping) return;
+  sweeping = true;
+  Hooks.on("createChatMessage", async m => {
+    if (!game.user?.isGM || !sandboxActors.has(m.speaker?.actor)) return;
+    try {
+      await game.messages.get(m.id)?.delete();
+    } catch (err) {
+      // The suite's own cleanup may have removed it first.
+      if (game.messages.get(m.id)) getLogger(MODULE_ID).warn("self-test card not removed", { messageId: m.id, error: err?.message });
+    }
+  });
+}
 
 const setting = (key, fallback) => { try { return game.settings.get(MODULE_ID, key); } catch (err) { return fallback; } };
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -119,7 +140,9 @@ export class TestContext {
 
   async actor(data) {
     const folder = await this.folder("Actor");
-    return this.track(await Actor.create({ ownership: { default: 0 }, ...data, folder: folder.id }));
+    const actor = this.track(await Actor.create({ ownership: { default: 0 }, ...data, folder: folder.id }));
+    if (actor) sandboxActors.add(actor.id);
+    return actor;
   }
 
   /** Copy items by name from a compendium onto an actor. */
@@ -211,6 +234,7 @@ export async function runSuite(moduleId) {
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
   const hook = Hooks.on("createChatMessage", m => { if (m.author?.id === game.user.id) t.messages.add(m.id); });
+  sweepSandboxCards();
   const restoreDice = await overrideDiceEntry();
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
@@ -219,8 +243,8 @@ export async function runSuite(moduleId) {
   } catch (err) {
     t.steps.push({ name: "suite setup", pass: false, error: err?.message ?? String(err), stack: err?.stack });
   } finally {
-    Hooks.off("createChatMessage", hook);
     await t.cleanup();
+    Hooks.off("createChatMessage", hook);
     await restoreDice();
     if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
   }
@@ -237,10 +261,14 @@ export async function runPending({ force = false } = {}) {
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
   const pending = [...suites.keys()].filter(id => force || state[id]?.version !== game.modules?.get(id)?.version);
   if (!pending.length) return [];
-  if (!(await claimRun())) return [];
+  // Set before the claim, so a second call in this browser cannot release the lock under a run in progress.
   running = true;
   const results = [];
   try {
+    if (!(await claimRun())) {
+      getLogger(MODULE_ID).warn("self-test run skipped: another browser holds the self-test lock", { pending, lock: setting("selfTestLock", {}) });
+      return results;
+    }
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.running", { count: pending.length }));
     for (const id of pending) {
       const r = await runSuite(id);
@@ -253,6 +281,7 @@ export async function runPending({ force = false } = {}) {
     }
     await whisperSummary(results);
   } finally {
+    await releaseRun();
     running = false;
   }
   return results;
@@ -265,6 +294,16 @@ async function claimRun() {
   await game.settings.set(MODULE_ID, "selfTestLock", { client: CLIENT, at: Date.now() });
   await wait(LOCK_MS);
   return (setting("selfTestLock", {}) ?? {}).client === CLIENT;
+}
+
+/** Free the lock after a run, so a reload soon afterwards can run again. Another browser's lock is left alone. */
+async function releaseRun() {
+  if ((setting("selfTestLock", {}) ?? {}).client !== CLIENT) return;
+  try {
+    await game.settings.set(MODULE_ID, "selfTestLock", {});
+  } catch (err) {
+    await getLogger(MODULE_ID).error("self-test lock not released", err);
+  }
 }
 
 async function whisperSummary(results) {

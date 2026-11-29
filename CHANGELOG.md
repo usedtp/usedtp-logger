@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.5
+- Self-tests release their lock when a run ends. Before, a reload within 10 minutes of a run skipped the automatic self-test without saying so.
+- A run skipped because another browser holds the lock is now logged as a warning.
+- Chat cards about a self-test actor are removed even when they arrive after the test has finished (seen with a spell list notice from another module).
+
 ## 1.1.4
 - Self-test `t.combat()` makes the combat tracker show the sandbox combat, and switches back afterwards. Core records token movement only for the combat the tracker shows, so another started combat in the world (for example one not linked to a scene) broke movement tests.
 
