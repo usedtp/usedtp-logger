@@ -31,18 +31,19 @@ const FOLDER = "usedtp self-test";
 const CLIENT = Math.random().toString(36).slice(2, 10);
 let running = false;
 /*
- * Ids of every actor a suite made in this browser. A module can post a card about a sandbox actor late (after a
- * debounce or a compendium lookup), when the suite and its cleanup are over. This list is kept until the page
- * reloads, so such a card is removed whenever it arrives.
+ * Ids of every actor a suite made in this browser, kept until the page reloads. A module can post a card about a
+ * sandbox actor late (after a debounce or a compendium lookup), when the suite and its cleanup are over.
+ * While a suite runs, no card is removed: later steps need them (an enchantment applied from its usage card).
  */
 const sandboxActors = new Set();
 let sweeping = false;
+let activeSuites = 0;
 
 function sweepSandboxCards() {
   if (sweeping) return;
   sweeping = true;
   Hooks.on("createChatMessage", async m => {
-    if (!game.user?.isGM || !sandboxActors.has(m.speaker?.actor)) return;
+    if (activeSuites || !game.user?.isGM || !sandboxActors.has(m.speaker?.actor)) return;
     try {
       await game.messages.get(m.id)?.delete();
     } catch (err) {
@@ -198,10 +199,17 @@ export class TestContext {
     this.restore.push(() => { CONFIG.Dice.randomUniform = original; });
   }
 
+  async removeMessages() {
+    for (const id of this.messages) {
+      this.messages.delete(id);
+      try { await game.messages.get(id)?.delete(); } catch (err) { /* already gone */ }
+    }
+  }
+
   /** Remove everything the suite made, newest first. */
   async cleanup() {
     for (const fn of this.restore.reverse()) { try { await fn(); } catch (err) { /* best effort */ } }
-    for (const id of this.messages) { try { await game.messages.get(id)?.delete(); } catch (err) { /* already gone */ } }
+    await this.removeMessages();
     for (const doc of this.created.reverse()) {
       try { if (doc.collection?.has?.(doc.id) ?? true) await doc.delete(); } catch (err) { /* already gone */ }
     }
@@ -233,8 +241,11 @@ export async function runSuite(moduleId) {
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
-  const hook = Hooks.on("createChatMessage", m => { if (m.author?.id === game.user.id) t.messages.add(m.id); });
+  const hook = Hooks.on("createChatMessage", m => {
+    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) t.messages.add(m.id);
+  });
   sweepSandboxCards();
+  activeSuites++;
   const restoreDice = await overrideDiceEntry();
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
@@ -245,6 +256,9 @@ export async function runSuite(moduleId) {
   } finally {
     await t.cleanup();
     Hooks.off("createChatMessage", hook);
+    // Cards that arrived while cleanup was already past its message step.
+    await t.removeMessages();
+    activeSuites--;
     await restoreDice();
     if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
   }

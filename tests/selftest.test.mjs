@@ -143,3 +143,18 @@ test("a card about a sandbox actor that arrives after the suite ended is removed
   assert.ok(deleted.includes("msg:late1"), "late sandbox card removed");
   assert.ok(!deleted.includes("msg:keep1"), "other cards kept");
 });
+
+test("a card about a sandbox actor stays while the suite runs and is removed afterwards", async () => {
+  let during;
+  selfTest.register("mod-h", async t => {
+    const actor = await t.actor({ name: "Test Caster", type: "npc" });
+    Hooks.call("createChatMessage", { id: "usage1", author: { id: "gm1" }, speaker: { actor: actor.id } });
+    Hooks.call("createChatMessage", { id: "other1", author: { id: "gm2" }, speaker: { actor: actor.id } });
+    await new Promise(r => setImmediate(r));
+    during = deleted.filter(d => d === "msg:usage1" || d === "msg:other1").length;
+  });
+  await selfTest.runSuite("mod-h");
+  assert.equal(during, 0, "nothing removed during the run");
+  assert.ok(deleted.includes("msg:usage1"), "removed afterwards");
+  assert.ok(deleted.includes("msg:other1"), "another user's card about the actor removed afterwards");
+});

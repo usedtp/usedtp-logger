@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.6
+- Fixed a 1.1.5 fault: cards about self-test actors were removed while the test was still running, so steps that need a usage card failed (seen with enchantments in Roll Lessons). Cards are now removed only after the test.
+
 ## 1.1.5
 - Self-tests release their lock when a run ends. Before, a reload within 10 minutes of a run skipped the automatic self-test without saying so.
 - A run skipped because another browser holds the lock is now logged as a warning.
