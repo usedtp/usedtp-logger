@@ -52,5 +52,21 @@ UsedtpLogger.selfTest.register("my-module", async t => {
 ```
 Helpers: `step`, `ok`, `equal`, `skip`, `waitFor`, `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
 
+Shared test kit (1.2.0). Use these instead of writing your own copy in each test file:
+| Helper | What it does |
+|---|---|
+| `until(fn, message, { timeout })` | Waits up to 10 s. `message` can be a function: it is read at the timeout, so the failure shows the state then. |
+| `where(token)` | "Name at 3,2 up 0": the stored position in grid squares, not the animated one. |
+| `settle(token, { at: { col, row } })` | Waits for the stored position, then for the animation to finish and stay put. |
+| `wallAt(x1, y1, x2, y2, data)` | A wall on the sandbox scene in grid squares. Add `{ sight: 0, light: 0 }` to test movement only. |
+| `effectOn(actor, data)`, `dropEffects(actor, test)` | Add one effect; remove the matching ones. An effect already deleted by another copy is not an error. |
+| `messageIds()`, `newCard(before, test, { what })` | Snapshot the chat, then wait for a new card. The failure lists the new cards. |
+| `useActivity(actor, itemName, which)` | Uses an activity found by item name and activity id, name or type, without dialogs. |
+| `press(selector, { root, label })` | Clicks the first visible, enabled match. Never clicks a hidden button. |
+| `cardButton(message, action)` | Opens the chat tab and presses a card's button. |
+| `pause(ms)` | Waits. |
+
+usedtp Logger runs its own suite on these helpers after each update.
+
 ## Tests
 `npm test` runs Node tests with a mocked Foundry.

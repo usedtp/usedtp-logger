@@ -199,6 +199,140 @@ export class TestContext {
     this.restore.push(() => { CONFIG.Dice.randomUniform = original; });
   }
 
+  /* ---- Shared test kit (1.2.0). Helpers modules used to copy between their test files, with the known traps built in. ---- */
+
+  pause(ms = 150) { return wait(ms); }
+
+  /**
+   * Poll until fn returns something truthy, 10 s by default. `message` is text or a function; a function is read at
+   * the moment of the timeout, so the failure says what the state was then (positions, cards, flags).
+   */
+  async until(fn, message = "condition", { timeout = 10000, interval = 100 } = {}) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() >= end) break;
+      await wait(interval);
+    }
+    let text;
+    try { text = typeof message === "function" ? message() : message; } catch (err) { text = `condition (state unreadable: ${err?.message})`; }
+    throw new AssertionError(`timed out waiting for ${text}`);
+  }
+
+  gridSize(doc) { return doc?.parent?.grid?.size ?? this.sceneDoc?.grid?.size ?? globalThis.canvas?.grid?.size ?? 100; }
+
+  /** "Test Fighter at 3,2 up 0": the stored position in grid squares. doc.x follows the animation, _source does not. */
+  where(doc) {
+    const g = this.gridSize(doc);
+    const s = doc._source;
+    return `${doc.name} at ${s.x / g},${s.y / g} up ${s.elevation ?? 0}`;
+  }
+
+  /**
+   * Wait until a token has finished moving. With `at` ({ col, row }, optional `elevation`), first wait for the stored
+   * position to get there. Then, always, a second wait: the shown position has caught up with the stored one and
+   * neither has changed for `quiet` ms. Asserting right after the first wait races the animation.
+   */
+  async settle(doc, { at = null, timeout = 10000, quiet = 300, interval = 50 } = {}) {
+    const g = this.gridSize(doc);
+    if (at) {
+      await this.until(() => doc._source.x === at.col * g && doc._source.y === at.row * g
+        && (at.elevation === undefined || doc._source.elevation === at.elevation),
+      () => `${this.where(doc)}, expected ${at.col},${at.row}${at.elevation === undefined ? "" : ` up ${at.elevation}`}`, { timeout, interval });
+    }
+    let key = null;
+    let since = 0;
+    await this.until(() => {
+      const s = doc._source;
+      const k = `${s.x},${s.y},${s.elevation}`;
+      if (k !== key || doc.x !== s.x || doc.y !== s.y) { key = k; since = Date.now(); return false; }
+      return Date.now() - since >= quiet;
+    }, () => `${doc.name} settled (stored at ${doc._source.x / g},${doc._source.y / g}, shown at ${doc.x / g},${doc.y / g})`, { timeout, interval });
+    return doc;
+  }
+
+  /** A wall on the sandbox scene, in grid squares. Only `c` also blocks sight: pass { sight: 0, light: 0 } to test movement alone. */
+  async wallAt(x1, y1, x2, y2, data = {}) {
+    const scene = this.sceneDoc;
+    if (!scene) throw new AssertionError("call t.scene() first");
+    const g = scene.grid?.size ?? 100;
+    const [wall] = await scene.createEmbeddedDocuments("Wall", [{ c: [x1 * g, y1 * g, x2 * g, y2 * g], ...data }]);
+    return wall;
+  }
+
+  async effectOn(actor, data) {
+    const [effect] = await actor.createEmbeddedDocuments("ActiveEffect", [data]);
+    return effect;
+  }
+
+  /**
+   * Remove an actor's effects that pass `test`. Returns how many matched. An effect another copy already deleted
+   * (a dry run has two copies listening) is not an error; one still there afterwards is.
+   */
+  async dropEffects(actor, test = () => true) {
+    const ids = Array.from(actor.effects).filter(test).map(e => e.id);
+    const present = ids.filter(id => actor.effects.has(id));
+    if (present.length) {
+      try { await actor.deleteEmbeddedDocuments("ActiveEffect", present); } catch (err) {
+        const left = present.filter(id => actor.effects.has(id));
+        if (left.length) throw new AssertionError(`effects not removed from ${actor.name}: ${left.join(", ")} (${err?.message})`);
+      }
+    }
+    return ids.length;
+  }
+
+  /** Ids of every chat card now. Pass it to newCard. */
+  messageIds() { return new Set(game.messages.contents.map(m => m.id)); }
+
+  /** The newest card not in `before` that passes `test`. On timeout, lists the new cards (type and flag scopes). */
+  newCard(before, test = () => true, { what = "card", timeout, interval } = {}) {
+    const fresh = () => game.messages.contents.filter(m => !before.has(m.id));
+    return this.until(() => fresh().findLast(test),
+      () => `new ${what}; new cards: ${fresh().map(m => `${m.type ?? "base"} [${Object.keys(m.flags ?? {}).join(",")}]`).join(", ") || "none"}`,
+      { timeout, interval });
+  }
+
+  /**
+   * Use an activity without dialogs. The item is found by name, never by position (documents made together come
+   * back in any order). `which` is the activity id, name or type. Returns dnd5e's usage results ({ message, ... }).
+   */
+  async useActivity(actor, itemName, which, { usage = {}, dialog = {}, message = {} } = {}) {
+    const all = [...actor.items];
+    const items = all.filter(i => i.name === itemName);
+    if (!items.length) throw new AssertionError(`no item "${itemName}" on ${actor.name}; items: ${all.map(i => i.name).join(", ") || "none"}`);
+    const list = item => Array.from(item.system?.activities ?? []);
+    const pick = item => item.system?.activities?.get?.(which) ?? list(item).find(a => a.name === which) ?? list(item).find(a => a.type === which);
+    const item = items.find(pick);
+    if (!item) {
+      throw new AssertionError(`no activity "${which}" on "${itemName}"; it has: ${items.flatMap(list).map(a => `${a.name} (${a.type}, ${a.id})`).join(", ") || "none"}`);
+    }
+    return pick(item).use({ subsequentActions: false, consume: false, ...usage }, { configure: false, ...dialog }, message);
+  }
+
+  /**
+   * Click the first element matching `selector` that is visible and enabled. click() also fires on hidden buttons,
+   * so hidden ones (offsetParent null and no layout box) are never clicked. On timeout, says how many were hidden or disabled.
+   */
+  async press(selector, { root = null, label = null, timeout = 10000, interval = 100 } = {}) {
+    const all = () => [...((root ?? globalThis.document)?.querySelectorAll(selector) ?? [])];
+    const shown = el => el.offsetParent !== null || (el.getClientRects?.().length ?? 0) > 0;
+    const button = await this.until(() => all().find(el => shown(el) && !el.disabled), () => {
+      const found = all();
+      const hidden = found.filter(el => !shown(el)).length;
+      const disabled = found.filter(el => shown(el) && el.disabled).length;
+      return `${label ? `${label} (${selector})` : selector} visible and enabled; ${found.length ? `${hidden} hidden, ${disabled} disabled` : "none on the page"}`;
+    }, { timeout, interval });
+    button.click();
+    return button;
+  }
+
+  /** Press a button on a chat card. Opens the chat tab first so the card is drawn. Does not wait for what the button does. */
+  cardButton(message, action, options = {}) {
+    ui.chat?.activate?.();
+    return this.press(`[data-message-id="${message.id}"] button[data-action="${action}"]`, { label: `card button "${action}"`, ...options });
+  }
+
   async removeMessages() {
     for (const id of this.messages) {
       this.messages.delete(id);
@@ -334,6 +468,110 @@ async function whisperSummary(results) {
   });
   const anyFailed = results.some(r => r.failed);
   ui.notifications?.[anyFailed ? "error" : "info"](game.i18n.localize(anyFailed ? "USEDTPLOG.selfTest.someFailed" : "USEDTPLOG.selfTest.allPassed"));
+}
+
+/**
+ * usedtp Logger's own live suite: the shared test kit against real Foundry and dnd5e documents.
+ * Each check has a matching "it did happen" check on the same field.
+ */
+export async function kitSuite(t) {
+  await t.scene();
+  const actor = await t.actor({
+    name: "Test Kit Fighter", type: "npc", prototypeToken: { actorLink: true },
+    system: { attributes: { movement: { walk: 30 }, hp: { value: 10, max: 10 } } }
+  });
+  const tok = await t.token(actor, { x: 200, y: 300 });
+
+  await t.step("Kit: where reads the stored position in grid squares", async () => {
+    t.equal(t.where(tok), "Test Kit Fighter at 2,3 up 0", `where; _source ${JSON.stringify({ x: tok._source.x, y: tok._source.y })}`);
+  });
+
+  await t.step("Kit: settle after a move returns with the token shown where it is stored", async () => {
+    await tok.update({ x: 600 });
+    await t.settle(tok, { at: { col: 6, row: 3 } });
+    t.equal(tok._source.x, 600, `stored x; ${t.where(tok)}`);
+    t.equal(tok.x, 600, `shown x after settle (animation done); ${t.where(tok)}`);
+  });
+
+  await t.step("Kit: wallAt makes a wall at grid squares on the sandbox scene", async () => {
+    const wall = await t.wallAt(4, 2, 4, 5, { sight: 0, light: 0 });
+    t.ok(t.sceneDoc.walls.has(wall.id), `wall ${wall?.id} on the sandbox scene`);
+    t.equal(JSON.stringify(Array.from(wall.c)), "[400,200,400,500]", "wall coordinates");
+    t.equal(wall.sight, 0, "sight blocking off as asked");
+    await wall.delete();
+  });
+
+  await t.step("Kit: effectOn adds an effect; dropEffects removes only the matching one", async () => {
+    const mark = await t.effectOn(actor, { name: "Test Kit Mark", img: "icons/svg/aura.svg" });
+    const keep = await t.effectOn(actor, { name: "Test Kit Keep", img: "icons/svg/aura.svg" });
+    t.ok(actor.effects.has(mark.id), `Mark on the actor; effects: ${Array.from(actor.effects, e => e.name).join(", ")}`);
+    t.equal(await t.dropEffects(actor, e => e.name === "Test Kit Mark"), 1, "matched");
+    t.ok(!actor.effects.has(mark.id), `Mark gone; effects: ${Array.from(actor.effects, e => e.name).join(", ")}`);
+    t.ok(actor.effects.has(keep.id), "Keep still there");
+    await t.dropEffects(actor);
+    t.equal(actor.effects.size, 0, "all gone");
+  });
+
+  let card = null;
+  await t.step("Kit: newCard finds a card posted after the snapshot and lists new cards when it does not", async () => {
+    const before = t.messageIds();
+    const made = await ChatMessage.implementation.create({
+      content: `<p>usedtp kit check</p><button type="button" data-action="usedtp-kit-press">Kit</button>`,
+      speaker: ChatMessage.implementation.getSpeaker({ actor })
+    });
+    card = await t.newCard(before, m => m.content?.includes("usedtp kit check"), { what: "kit card" });
+    t.equal(card.id, made.id, "the card just posted");
+    let error = null;
+    try { await t.newCard(before, () => false, { what: "nothing", timeout: 500 }); } catch (err) { error = err; }
+    t.ok(error && /new cards: (?!none)/.test(error.message), `timeout lists the new card: ${error?.message}`);
+  });
+
+  await t.step("Kit: cardButton presses a visible button on that card", async () => {
+    t.ok(card, "card from the step before");
+    const heard = [];
+    const onClick = e => { if (e.target?.closest?.(`[data-message-id="${card.id}"] [data-action="usedtp-kit-press"]`)) heard.push(e.target); };
+    document.addEventListener("click", onClick, true);
+    try {
+      const button = await t.cardButton(card, "usedtp-kit-press");
+      t.ok(button.offsetParent !== null || button.getClientRects().length > 0, "pressed button is visible");
+      await t.until(() => heard.length, "the click to reach the page");
+      t.equal(heard.length, 1, "one click");
+    } finally {
+      document.removeEventListener("click", onClick, true);
+    }
+  });
+
+  await t.step("Kit: press clicks the visible button and refuses a hidden one", async () => {
+    const box = document.createElement("div");
+    box.innerHTML = `<button type="button" data-usedtp-kit="b" style="display:none">hidden</button><button type="button" data-usedtp-kit="b">shown</button>`;
+    document.body.append(box);
+    const [hidden, shown] = box.querySelectorAll("button");
+    const clicks = { hidden: 0, shown: 0 };
+    hidden.addEventListener("click", () => clicks.hidden++);
+    shown.addEventListener("click", () => clicks.shown++);
+    try {
+      t.equal(await t.press(`[data-usedtp-kit="b"]`), shown, "the visible button");
+      t.equal(clicks.shown, 1, "visible clicked");
+      t.equal(clicks.hidden, 0, "hidden not clicked");
+      shown.style.display = "none";
+      let error = null;
+      try { await t.press(`[data-usedtp-kit="b"]`, { timeout: 500 }); } catch (err) { error = err; }
+      t.ok(error && /2 hidden/.test(error.message), `refused with a reason: ${error?.message}`);
+      t.equal(clicks.shown + clicks.hidden, 1, "no click while hidden");
+    } finally {
+      box.remove();
+    }
+  });
+
+  await t.step("Kit: useActivity finds the Dagger attack by name and posts its usage card", async () => {
+    await t.items(actor, "dnd5e.equipment24", ["Dagger"]);
+    const result = await t.useActivity(actor, "Dagger", "attack");
+    t.ok(result?.message?.id, `usage card; result keys: ${Object.keys(result ?? {}).join(", ") || "none"}`);
+    t.ok(game.messages.has(result.message.id), "usage card in chat");
+    let error = null;
+    try { await t.useActivity(actor, "Dagger", "no such activity"); } catch (err) { error = err; }
+    t.ok(error && /attack/.test(error.message), `missing activity lists what the item has: ${error?.message}`);
+  });
 }
 
 /** Ready hook: run pending suites once modules have registered. */
