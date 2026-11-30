@@ -327,10 +327,19 @@ export class TestContext {
     return button;
   }
 
-  /** Press a button on a chat card. Opens the chat tab first so the card is drawn. Does not wait for what the button does. */
-  cardButton(message, action, options = {}) {
-    ui.chat?.activate?.();
-    return this.press(`[data-message-id="${message.id}"] button[data-action="${action}"]`, { label: `card button "${action}"`, ...options });
+  /**
+   * Press a button on a chat card. Opens the chat tab first so the card is drawn; a collapsed sidebar is expanded
+   * for the press and collapsed again (v14 ui.sidebar.expanded / expand / collapse). Does not wait for what the button does.
+   */
+  async cardButton(message, action, options = {}) {
+    const collapsed = ui.sidebar?.expanded === false;
+    if (collapsed) ui.sidebar.expand();
+    try {
+      ui.chat?.activate?.();
+      return await this.press(`[data-message-id="${message.id}"] button[data-action="${action}"]`, { label: `card button "${action}"`, ...options });
+    } finally {
+      if (collapsed) ui.sidebar.collapse();
+    }
   }
 
   async removeMessages() {
@@ -533,7 +542,7 @@ export async function kitSuite(t) {
     document.addEventListener("click", onClick, true);
     try {
       const button = await t.cardButton(card, "usedtp-kit-press");
-      t.ok(button.offsetParent !== null || button.getClientRects().length > 0, "pressed button is visible");
+      t.equal(button.closest("[data-message-id]")?.dataset.messageId, card.id, "the button on this card");
       await t.until(() => heard.length, "the click to reach the page");
       t.equal(heard.length, 1, "one click");
     } finally {

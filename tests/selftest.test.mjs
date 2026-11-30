@@ -300,6 +300,26 @@ test("cardButton opens the chat tab and presses the card's button", async () => 
   } finally { delete globalThis.document; delete ui.chat; }
 });
 
+test("cardButton expands a collapsed sidebar to press the card's button, then collapses it again", async () => {
+  const t = kit();
+  const calls = [];
+  ui.sidebar = { expanded: false, expand() { calls.push("expand"); this.expanded = true; }, collapse() { calls.push("collapse"); this.expanded = false; } };
+  ui.chat = { activate: () => calls.push("chat") };
+  const button = mockButton();
+  // Drawn only while the sidebar is open.
+  globalThis.document = { querySelectorAll: s => (ui.sidebar.expanded && s.includes('"m2"') ? [button] : []) };
+  try {
+    assert.equal(await t.cardButton({ id: "m2" }, "kit-hit"), button);
+    assert.equal(button.clicks, 1, "pressed while open");
+    assert.deepEqual(calls, ["expand", "chat", "collapse"]);
+    assert.equal(ui.sidebar.expanded, false, "collapsed again");
+    calls.length = 0;
+    ui.sidebar.expanded = true;
+    await t.cardButton({ id: "m2" }, "kit-hit");
+    assert.deepEqual(calls, ["chat"], "an open sidebar is left alone");
+  } finally { delete globalThis.document; delete ui.chat; delete ui.sidebar; }
+});
+
 test("settle waits for the stored position, then for the animation to catch up and stay put", async () => {
   const t = kit();
   const doc = { name: "Test Fighter", x: 100, y: 100, _source: { x: 100, y: 100, elevation: 0 }, parent: { grid: { size: 100 } } };
