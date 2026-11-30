@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2
+- Self-tests start after an update with a browser reload; the world no longer needs a relaunch. Foundry keeps the module version it read when the world launched, so the runner now reads the version from the installed module.json file. Results also record `loadedVersion`, the version the world loaded.
+
 ## 1.2.1
 - Every self-test run saves its result to `Data/usedtp-logs/selftest/`: one file per run (`<module>-<version>-<time>.json`, or the commit for a dry run) and `<module>-latest.json`. It lists each step, pass or fail, the step count and any red warnings during the run with the copy that raised them (installed or branch). Claude reads these on the server, so no screenshot is needed.
 - `runSuite(id, { tag })` marks a dry run with the branch commit.

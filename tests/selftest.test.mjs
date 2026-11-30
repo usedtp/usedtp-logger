@@ -407,3 +407,39 @@ test("a failed result upload is logged and does not break the run", async () => 
     assert.ok(logged().some(e => e.level === "error" && /self-test result not saved/.test(e.msg)), "upload failure reaches the logger");
   } finally { fp.upload = orig; }
 });
+
+test("after files are replaced on disk, a browser reload runs the suite for the version in the installed module.json", async () => {
+  // Foundry keeps the manifest it read at world launch (game.modules says 1.0.0); the file on disk says 1.0.1.
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url, opts) => {
+    asked.push({ url: String(url), cache: opts?.cache });
+    if (String(url) === "/modules/mod-v/module.json") return { ok: true, json: async () => ({ id: "mod-v", version: "1.0.1" }) };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  try {
+    await game.settings.set("usedtp-logger", "selfTestLock", {});
+    let runs = 0;
+    selfTest.register("mod-v", async t => { runs++; await t.step("ok", async () => t.ok(true)); });
+    const state = structuredClone(store.get("usedtp-logger.selfTestState") ?? {});
+    state["mod-v"] = { version: "1.0.0" };
+    store.set("usedtp-logger.selfTestState", state);
+    const out = await selfTest.runPending();
+    const r = out.find(x => x.moduleId === "mod-v");
+    assert.equal(runs, 1, `suite ran for the new file version; fetches: ${JSON.stringify(asked)}`);
+    assert.equal(r.version, "1.0.1", "result carries the installed file's version");
+    assert.equal(r.loadedVersion, "1.0.0", "result also says which manifest the world loaded");
+    assert.equal(store.get("usedtp-logger.selfTestState")["mod-v"].version, "1.0.1");
+    assert.ok(asked.some(a => a.url === "/modules/mod-v/module.json" && a.cache === "no-store"), "read without the browser cache");
+    await selfTest.runPending();
+    assert.equal(runs, 1, "same file version is not run twice");
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test("when the module.json file cannot be read, the loaded version is used", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("offline"); };
+  try {
+    assert.equal(await selfTest.installedVersion("mod-a"), "2.0.0");
+  } finally { globalThis.fetch = realFetch; }
+});

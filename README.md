@@ -33,7 +33,7 @@ log.openReport("error" | "unclear", context);
 Uncaught errors whose stack points into a registered module's folder are logged automatically.
 
 ## Self-tests (live, inside Foundry)
-Each usedtp module can register live tests. When a module's version changes, the GM's browser runs them once, about 8 seconds after the world loads:
+Each usedtp module can register live tests. When a module's version changes, the GM's browser runs them once, about 8 seconds after the world loads. The version is read from the installed module.json file, so after files are replaced on the server a browser reload is enough:
 - A hidden scene, actors and combat are made in a "usedtp self-test" folder, then removed. Your view returns to your scene.
 - Test chat cards are GM-only and removed afterwards.
 - Failures show in usedtp Logs under the module's name. A summary is whispered to the GM.
