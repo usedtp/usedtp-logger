@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- One shared dry run for every module: `UsedtpLogger.selfTest.dryRun({ repo, sha })` loads the module from that pushed commit, adds its English strings, runs its self-test, saves the result under the short commit, whispers it to the GM and puts the installed suite and strings back. Each module exports `dryRunSetup()` from `scripts/selftest.mjs`. This replaces the per-module dry-run macros.
+- Red warnings in a self-test result now name the step, and a "does not exist" warning lists every delete of that document in the run with the copy that made it (installed or branch).
+
 ## 1.2.2
 - Self-tests start after an update with a browser reload; the world no longer needs a relaunch. Foundry keeps the module version it read when the world launched, so the runner now reads the version from the installed module.json file. Results also record `loadedVersion`, the version the world loaded.
 

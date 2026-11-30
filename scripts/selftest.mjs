@@ -30,6 +30,8 @@ const STEP_TIMEOUT_MS = 30000;
 const FOLDER = "usedtp self-test";
 const CLIENT = Math.random().toString(36).slice(2, 10);
 let running = false;
+/** True while dryRun has a branch suite registered (B55). */
+let dryRunning = false;
 /*
  * Ids of every actor a suite made in this browser, kept until the page reloads. A module can post a card about a
  * sandbox actor late (after a debounce or a compendium lookup), when the suite and its cleanup are over.
@@ -106,6 +108,7 @@ export class TestContext {
 
   /** One named check. A failure is recorded and the suite carries on. */
   async step(name, fn) {
+    this.current = name;
     const start = Date.now();
     try {
       await Promise.race([fn(), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("step timed out"); })]);
@@ -405,19 +408,39 @@ export function traceSource(stack) {
   return m ? `installed: ${m[1]}` : "other";
 }
 
-/** Record red notifications (errors, and "does not exist" / "failed. Logged." warnings) while a suite runs. */
-function watchRedWarnings() {
+/** Document types whose deletes are recorded, so a "does not exist" warning can say who deleted it first. */
+const TRACED_DELETES = ["ActiveEffect", "ChatMessage", "Item", "Token", "Combatant", "Actor", "Wall"];
+
+/**
+ * Record red notifications (errors, and "does not exist" / "failed. Logged." warnings) while a suite runs, with the
+ * step and the copy that raised them. A warning naming a document id also lists every delete of that id in the run
+ * (B55, from the old Flight Plan dry-run macro): two copies deleting the same effect show as two entries.
+ */
+function watchRedWarnings(stepName = () => null) {
   const n = globalThis.ui?.notifications;
   const reds = [];
-  if (!n || typeof n.notify !== "function") return { reds, stop: () => {} };
+  const deletes = [];
+  const hookIds = TRACED_DELETES.map(type => {
+    const name = `preDelete${type}`;
+    return [name, Hooks.on(name, doc => {
+      deletes.push({ id: doc?.id ?? null, name: doc?.name ?? null, type, step: stepName(), source: traceSource(new Error().stack) });
+      if (deletes.length > 500) deletes.shift();
+    })];
+  });
+  const unhook = () => { for (const [name, id] of hookIds) Hooks.off(name, id); };
+  if (!n || typeof n.notify !== "function") return { reds, stop: unhook };
   const own = Object.prototype.hasOwnProperty.call(n, "notify");
   const original = n.notify;
   n.notify = function (message, type, options) {
     const text = String(message?.message ?? message);
-    if (type === "error" || RED.test(text)) reds.push({ message: text, type: String(type ?? ""), source: traceSource(new Error().stack) });
+    if (type === "error" || RED.test(text)) {
+      const id = /\b([A-Za-z0-9]{16})\b/.exec(text)?.[1];
+      const traced = id ? deletes.filter(d => d.id === id).map(({ id: _, ...d }) => d) : [];
+      reds.push({ message: text, type: String(type ?? ""), source: traceSource(new Error().stack), step: stepName(), deletes: traced });
+    }
     return original.call(this, message, type, options);
   };
-  return { reds, stop: () => { if (own) n.notify = original; else delete n.notify; } };
+  return { reds, stop: () => { unhook(); if (own) n.notify = original; else delete n.notify; } };
 }
 
 const stamp = iso => iso.slice(0, 19).replace(/-/g, "").replace(/:/g, "").replace("T", "-");
@@ -460,7 +483,7 @@ export async function runSuite(moduleId, { tag } = {}) {
   });
   sweepSandboxCards();
   activeSuites++;
-  const watch = watchRedWarnings();
+  const watch = watchRedWarnings(() => t.current ?? null);
   const restoreDice = await overrideDiceEntry();
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
@@ -492,7 +515,8 @@ export async function runSuite(moduleId, { tag } = {}) {
 
 /** Run every suite whose module version has not been tested yet (or all, with force). */
 export async function runPending({ force = false } = {}) {
-  if (running || !game.user?.isGM) return [];
+  // During a dry run the branch suite is registered under the module id: never store its result as the installed one.
+  if (running || dryRunning || !game.user?.isGM) return [];
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
   const ids = [...suites.keys()];
   const versions = await Promise.all(ids.map(id => installedVersion(id)));
@@ -543,8 +567,9 @@ async function releaseRun() {
   }
 }
 
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
 async function whisperSummary(results) {
-  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
   const rows = results.map(r => {
     const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${r.failed} failed</b>, ${r.passed} passed` : `${r.passed} passed`;
     const fails = r.steps.filter(s => !s.pass).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
@@ -557,6 +582,161 @@ async function whisperSummary(results) {
   });
   const anyFailed = results.some(r => r.failed);
   ui.notifications?.[anyFailed ? "error" : "info"](game.i18n.localize(anyFailed ? "USEDTPLOG.selfTest.someFailed" : "USEDTPLOG.selfTest.allPassed"));
+}
+
+/* ---------- Shared dry run (B55): one call runs any module's self-test from a pushed commit ---------- */
+
+/** What dryRun fetches and imports. Node tests replace these. */
+export const dryRunDeps = {
+  fetch: (url, options) => globalThis.fetch(url, options),
+  async importModule(url, { source } = {}) {
+    if (source === undefined) return import(url);
+    const blob = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+    try { return await import(blob); } finally { URL.revokeObjectURL(blob); }
+  }
+};
+
+async function fetchBranch(url, { optional = false, as = "json" } = {}) {
+  const res = await dryRunDeps.fetch(url, { cache: "no-store" });
+  if (!res?.ok) {
+    if (optional) return null;
+    throw new Error(`${url}: HTTP ${res?.status ?? "?"}`);
+  }
+  return as === "text" ? res.text() : res.json();
+}
+
+/** Flat "A.b.c" keys of a lang file, nested or dotted. */
+function flatten(obj, prefix = "", out = {}) {
+  for (const [k, v] of Object.entries(obj ?? {})) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, key, out);
+    else out[key] = v;
+  }
+  return out;
+}
+
+/** Put a branch lang file over the loaded strings. Returns a function that puts every changed string back. */
+function mergeLang(lang) {
+  const root = game.i18n?.translations;
+  if (!root || !lang) return () => {};
+  const undo = [];
+  for (const [path, value] of Object.entries(flatten(lang))) {
+    const parts = path.split(".");
+    const last = parts.pop();
+    let node = root;
+    for (const p of parts) {
+      if (node[p] === undefined) {
+        // A group the loaded strings do not have: removed again on undo.
+        const parent = node;
+        parent[p] = {};
+        undo.push(() => { delete parent[p]; });
+      }
+      node = node[p];
+      if (!node || typeof node !== "object") break;
+    }
+    if (!node || typeof node !== "object") continue;
+    const had = Object.prototype.hasOwnProperty.call(node, last);
+    const before = node[last];
+    node[last] = value;
+    undo.push(() => { if (had) node[last] = before; else delete node[last]; });
+  }
+  return () => { for (const fn of undo.reverse()) fn(); };
+}
+
+/** Where the installed core.mjs is, so the logger's own branch runner shares one log and one logger registry. */
+function installedCoreUrl() {
+  if (/^(https?|file):/.test(import.meta.url)) return new URL("./core.mjs", import.meta.url).href;
+  // This file was itself loaded from a blob (the first dry run of a new logger, from a macro).
+  return `${globalThis.location?.origin ?? ""}/modules/${MODULE_ID}/scripts/core.mjs`;
+}
+
+/** Load the branch's scripts/selftest.mjs. Other modules import straight from the commit; the logger shares the installed core. */
+async function importBranch(base, moduleId) {
+  const url = `${base}scripts/selftest.mjs`;
+  if (moduleId !== MODULE_ID) return dryRunDeps.importModule(url);
+  const core = installedCoreUrl();
+  const source = (await fetchBranch(url, { as: "text" })).replace(/(\bfrom\s*|\bimport\s*\(\s*)(["'])\.\/([^"']+)\2/g,
+    (m, pre, q, file) => `${pre}${q}${file === "core.mjs" ? core : `${base}scripts/${file}`}${q}`);
+  return dryRunDeps.importModule(url, { source });
+}
+
+async function whisperDryRun(r) {
+  const head = `${esc(r.title)} dry run (${esc(r.tag)}): ${r.passed} passed, ${r.failed} failed${r.skipped ? `, skipped (${esc(r.skipped)})` : ""}`;
+  const fails = (r.steps ?? []).filter(s => !s.pass).map(s => `<li><b>FAIL</b> ${esc(s.name)}: ${esc(s.error)}</li>`).join("");
+  const reds = (r.redWarnings ?? []).map(w => {
+    const rows = (w.deletes ?? []).map(d => `<li>${esc(d.type)} ${esc(d.name)} | step: ${esc(d.step)} | ${esc(d.source)}</li>`).join("");
+    return `<li>${esc(w.message)} | ${esc(w.source)} | step: ${esc(w.step)}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
+  }).join("");
+  await ChatMessage.implementation.create({
+    content: `<b>${head}</b><ul>${fails}</ul><b>Red warnings: ${(r.redWarnings ?? []).length}</b><ul>${reds}</ul>`,
+    whisper: [game.user.id],
+    speaker: { alias: "usedtp dry run" }
+  });
+}
+
+/**
+ * Dry-run a module's self-test from a pushed commit, before it is installed:
+ *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>" })
+ * Loads github.com/<owner>/<repo> at that commit (jsDelivr), merges its English lang file, calls dryRunSetup()
+ * exported by its scripts/selftest.mjs, runs the suite tagged with the short commit (result file
+ * <id>-<sha7>-<time>.json), traces red warnings to the copy that raised them, whispers the result to this GM,
+ * then puts back the installed suite and strings. dryRunSetup() returns { suite, title?, runner?, cleanup? }.
+ * Hooks a branch registers in dryRunSetup stay until the page reloads.
+ */
+export async function dryRun({ repo, sha, owner = "usedtp" } = {}) {
+  if (!repo || !/^[\w.-]+$/.test(String(repo))) throw new Error("dryRun needs { repo }: the GitHub repository name");
+  if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error("dryRun needs { sha }: the full 40-character commit");
+  if (dryRunning || running) {
+    ui.notifications?.warn(game.i18n.localize("USEDTPLOG.selfTest.dryRunBusy"));
+    return null;
+  }
+  dryRunning = true;
+  const tag = sha.slice(0, 7);
+  const base = `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${sha}/`;
+  let moduleId = repo;
+  let title = repo;
+  let setup = null;
+  let restoreSuite = null;
+  let undoLang = () => {};
+  let result;
+  try {
+    const manifest = await fetchBranch(`${base}module.json`);
+    moduleId = manifest?.id ?? repo;
+    title = manifest?.title ?? moduleId;
+    const langPath = manifest?.languages?.find(l => l.lang === "en")?.path ?? "lang/en.json";
+    undoLang = mergeLang(await fetchBranch(base + langPath, { optional: true }));
+    const mod = await importBranch(base, moduleId);
+    if (typeof mod?.dryRunSetup !== "function") throw new Error(`${repo}@${tag}: scripts/selftest.mjs exports no dryRunSetup()`);
+    setup = (await mod.dryRunSetup({ base, sha, tag })) ?? {};
+    if (typeof setup.suite !== "function") throw new Error(`${repo}@${tag}: dryRunSetup() returned no suite`);
+    const runner = setup.runner ?? { register, runSuite };
+    if (!setup.runner) {
+      const before = suites.get(moduleId);
+      restoreSuite = () => { if (before) suites.set(moduleId, before); else suites.delete(moduleId); };
+    }
+    runner.register(moduleId, setup.suite, { title: setup.title ?? title });
+    ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.dryRunStarted", { title, tag }));
+    result = await runner.runSuite(moduleId, { tag });
+  } catch (err) {
+    await getLogger(MODULE_ID).error(`dry run did not start: ${repo}@${tag}`, err, { repo, sha });
+    result = {
+      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), stepCount: 1, passed: 0, failed: 1, skipped: null,
+      steps: [{ name: "dry run setup", pass: false, error: err?.message ?? String(err) }], redWarnings: []
+    };
+    try { await saveResult(result); } catch (e) { await getLogger(MODULE_ID).error("dry run result not saved", e, { repo, tag }); }
+  } finally {
+    restoreSuite?.();
+    try { await setup?.cleanup?.(); } catch (err) { await getLogger(MODULE_ID).warn("dry run cleanup failed", { repo, error: err?.message }); }
+    undoLang();
+    dryRunning = false;
+  }
+  await whisperDryRun(result);
+  return result;
+}
+
+/** How the shared dry run runs this repo: the branch's own runner runs the kit suite, so the runner is tested too. */
+export function dryRunSetup() {
+  return { suite: kitSuite, title: "usedtp Logger", runner: { register, runSuite } };
 }
 
 /**
