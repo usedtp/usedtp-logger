@@ -23,13 +23,16 @@ globalThis.game = {
   messages: { get: id => ({ delete: async () => deleted.push(`msg:${id}`) }) },
   folders: { find: () => null }
 };
-globalThis.ui = { notifications: { error: m => notes.push(m), info: m => notes.push(m), warn: m => notes.push(m) } };
+globalThis.ui = { notifications: {
+  notify(m, type) { notes.push(m); return { message: m, type }; },
+  error(m) { return this.notify(m, "error"); }, info(m) { return this.notify(m, "info"); }, warn(m) { return this.notify(m, "warning"); }
+} };
 let n = 0;
 globalThis.foundry = {
   utils: { randomID: () => `id${n++}`, deepClone: v => structuredClone(v) },
   applications: { apps: { FilePicker: { implementation: {
     browse: async () => ({ files: [], dirs: [] }), createDirectory: async () => ({}),
-    upload: async (src, dir, file) => { uploads.push({ dir, body: JSON.parse(await file.text()) }); return {}; }
+    upload: async (src, dir, file) => { uploads.push({ dir, name: file.name, body: JSON.parse(await file.text()) }); return {}; }
   } } } }
 };
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
@@ -333,4 +336,74 @@ test("settle waits for the stored position, then for the animation to catch up a
   // An animation that never ends fails too.
   doc._source.x = 500;
   await failsWith(t.settle(doc, { timeout: 60, quiet: 10, interval: 5 }), /settled.*shown at 3,1/);
+});
+
+test("each run writes a result file and a latest file to usedtp-logs/selftest", async () => {
+  selfTest.register("mod-r", async t => {
+    await t.step("passes", async () => t.ok(true));
+    await t.step("fails", async () => t.equal(1, 2, "one is two"));
+  });
+  const before = uploads.length;
+  const r = await selfTest.runSuite("mod-r");
+  const files = uploads.slice(before).filter(u => u.dir === "usedtp-logs/selftest");
+  const stamped = files.find(u => /^mod-r-1\.0\.0-\d{8}-\d{6}\.json$/.test(u.name));
+  const latest = files.find(u => u.name === "mod-r-latest.json");
+  assert.ok(stamped, `stamped result file written: ${JSON.stringify(files.map(f => f.name))}`);
+  assert.ok(latest, `latest file written: ${JSON.stringify(files.map(f => f.name))}`);
+  for (const f of [stamped, latest]) {
+    assert.equal(f.body.moduleId, "mod-r");
+    assert.equal(f.body.kind, "installed");
+    assert.equal(f.body.version, "1.0.0");
+    assert.equal(f.body.stepCount, 2);
+    assert.equal(f.body.passed, 1);
+    assert.equal(f.body.failed, 1);
+    assert.deepEqual(f.body.steps.map(s => [s.name, s.pass]), [["passes", true], ["fails", false]]);
+    assert.match(f.body.steps[1].error, /one is two/);
+  }
+  assert.equal(r.stepCount, 2);
+});
+
+test("a dry run tagged with a commit names the file by the tag and marks it dry-run", async () => {
+  selfTest.register("mod-d", async t => { await t.step("passes", async () => t.ok(true)); });
+  const before = uploads.length;
+  const r = await selfTest.runSuite("mod-d", { tag: "abc1234" });
+  const files = uploads.slice(before).filter(u => u.dir === "usedtp-logs/selftest");
+  const stamped = files.find(u => /^mod-d-abc1234-\d{8}-\d{6}\.json$/.test(u.name));
+  assert.ok(stamped, `tagged file written: ${JSON.stringify(files.map(f => f.name))}`);
+  assert.equal(stamped.body.kind, "dry-run");
+  assert.equal(stamped.body.tag, "abc1234");
+  assert.ok(files.some(u => u.name === "mod-d-latest.json"), "latest written for a dry run too");
+  assert.equal(r.kind, "dry-run");
+});
+
+test("red warnings during a run are recorded with the copy that raised them; none outside a run", async () => {
+  selfTest.register("mod-w", async t => {
+    await t.step("warns", async () => { ui.notifications.error("Token abc does not exist"); ui.notifications.info("plain info"); });
+  });
+  const r = await selfTest.runSuite("mod-w");
+  assert.equal(r.redWarnings.length, 1, `one red warning: ${JSON.stringify(r.redWarnings)}`);
+  assert.match(r.redWarnings[0].message, /does not exist/);
+  assert.ok(r.redWarnings[0].source, `source traced: ${JSON.stringify(r.redWarnings[0])}`);
+  ui.notifications.error("after the run");
+  assert.equal(r.redWarnings.length, 1, "notify is restored after the run");
+});
+
+test("traceSource names the copy from the stack", () => {
+  assert.equal(selfTest.traceSource("at x (blob:https://h/1234:10:2)\nat y (https://h/modules/mod-a/scripts/a.mjs:1:1)"), "branch");
+  assert.equal(selfTest.traceSource("at x (https://cdn.jsdelivr.net/gh/usedtp/mod-a@abc/scripts/a.mjs:3:1)"), "branch");
+  assert.equal(selfTest.traceSource("at x (https://h/modules/mod-a/scripts/a.mjs:1:1)"), "installed: mod-a");
+  assert.equal(selfTest.traceSource("at x (https://h/systems/dnd5e/dnd5e.mjs:1:1)"), "other");
+});
+
+test("a failed result upload is logged and does not break the run", async () => {
+  const fp = foundry.applications.apps.FilePicker.implementation;
+  const orig = fp.upload;
+  fp.upload = async (src, dir, file) => { if (dir === "usedtp-logs/selftest") throw new Error("disk full"); return orig(src, dir, file); };
+  try {
+    selfTest.register("mod-f", async t => { await t.step("passes", async () => t.ok(true)); });
+    const r = await selfTest.runSuite("mod-f");
+    assert.equal(r.passed, 1);
+    await flush();
+    assert.ok(logged().some(e => e.level === "error" && /self-test result not saved/.test(e.msg)), "upload failure reaches the logger");
+  } finally { fp.upload = orig; }
 });
