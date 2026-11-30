@@ -374,6 +374,23 @@ async function overrideDiceEntry() {
   return async () => { for (const fn of undo.reverse()) { try { await fn(); } catch (err) { /* best effort */ } } };
 }
 
+/**
+ * The version in the module's installed module.json file. Foundry keeps the manifest it read when the world
+ * launched, so after files are replaced on the server a browser reload loads the new scripts while
+ * game.modules still shows the old version. Reading the file lets a reload, not a restart, start the self-test.
+ * Falls back to the loaded version when the file cannot be read.
+ */
+export async function installedVersion(moduleId) {
+  const loaded = game.modules?.get(moduleId)?.version ?? "?";
+  try {
+    const res = await fetch(`/modules/${moduleId}/module.json`, { cache: "no-store" });
+    if (!res.ok) return loaded;
+    return (await res.json())?.version ?? loaded;
+  } catch (err) {
+    return loaded;
+  }
+}
+
 /* ---------- Result files (B57): read by Claude over SSH, so no screenshot is needed ---------- */
 
 const RESULT_DIR = "usedtp-logs/selftest";
@@ -432,7 +449,8 @@ export async function runSuite(moduleId, { tag } = {}) {
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
-  const version = game.modules?.get(moduleId)?.version ?? "?";
+  const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
+  const version = await installedVersion(moduleId);
   const t = new TestContext(moduleId);
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
@@ -462,7 +480,7 @@ export async function runSuite(moduleId, { tag } = {}) {
   }
   const failed = t.steps.filter(s => !s.pass);
   const summary = {
-    moduleId, title: entry.title, version, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
+    moduleId, title: entry.title, version, loadedVersion, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
     stepCount: t.steps.length, passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped,
     steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
   };
@@ -476,7 +494,9 @@ export async function runSuite(moduleId, { tag } = {}) {
 export async function runPending({ force = false } = {}) {
   if (running || !game.user?.isGM) return [];
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
-  const pending = [...suites.keys()].filter(id => force || state[id]?.version !== game.modules?.get(id)?.version);
+  const ids = [...suites.keys()];
+  const versions = await Promise.all(ids.map(id => installedVersion(id)));
+  const pending = ids.filter((id, i) => force || state[id]?.version !== versions[i]);
   if (!pending.length) return [];
   // Set before the claim, so a second call in this browser cannot release the lock under a run in progress.
   running = true;
