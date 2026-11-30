@@ -374,8 +374,61 @@ async function overrideDiceEntry() {
   return async () => { for (const fn of undo.reverse()) { try { await fn(); } catch (err) { /* best effort */ } } };
 }
 
-/** Run one suite now. Returns its summary. */
-export async function runSuite(moduleId) {
+/* ---------- Result files (B57): read by Claude over SSH, so no screenshot is needed ---------- */
+
+const RESULT_DIR = "usedtp-logs/selftest";
+const RED = /does not exist|failed\. Logged/i;
+const madeResultDirs = new Set();
+
+/** Which copy raised a warning: a dry-run branch (blob or jsDelivr import) or an installed module. */
+export function traceSource(stack) {
+  const s = String(stack ?? "");
+  if (/blob:|cdn\.jsdelivr\.net/.test(s)) return "branch";
+  const m = /\/modules\/([^/]+)\//.exec(s);
+  return m ? `installed: ${m[1]}` : "other";
+}
+
+/** Record red notifications (errors, and "does not exist" / "failed. Logged." warnings) while a suite runs. */
+function watchRedWarnings() {
+  const n = globalThis.ui?.notifications;
+  const reds = [];
+  if (!n || typeof n.notify !== "function") return { reds, stop: () => {} };
+  const own = Object.prototype.hasOwnProperty.call(n, "notify");
+  const original = n.notify;
+  n.notify = function (message, type, options) {
+    const text = String(message?.message ?? message);
+    if (type === "error" || RED.test(text)) reds.push({ message: text, type: String(type ?? ""), source: traceSource(new Error().stack) });
+    return original.call(this, message, type, options);
+  };
+  return { reds, stop: () => { if (own) n.notify = original; else delete n.notify; } };
+}
+
+const stamp = iso => iso.slice(0, 19).replace(/-/g, "").replace(/:/g, "").replace("T", "-");
+
+async function saveResult(result) {
+  const FP = foundry.applications.apps.FilePicker.implementation ?? foundry.applications.apps.FilePicker;
+  const parts = RESULT_DIR.split("/");
+  for (let i = 1; i <= parts.length; i++) {
+    const p = parts.slice(0, i).join("/");
+    if (madeResultDirs.has(p)) continue;
+    let exists = false;
+    try { await FP.browse("data", p); exists = true; } catch (err) { exists = false; }
+    if (!exists) { try { await FP.createDirectory("data", p, {}); } catch (err) { /* made elsewhere */ } }
+    madeResultDirs.add(p);
+  }
+  const body = JSON.stringify(result, null, 1);
+  const label = String(result.tag ?? result.version).replace(/[^\w.-]/g, "_");
+  for (const name of [`${result.moduleId}-${label}-${stamp(result.at)}.json`, `${result.moduleId}-latest.json`]) {
+    const res = await FP.upload("data", RESULT_DIR, new File([body], name, { type: "application/json" }), {}, { notify: false });
+    if (res === false) throw new Error(`upload refused: ${name}`);
+  }
+}
+
+/**
+ * Run one suite now. Returns its summary, also saved to Data/usedtp-logs/selftest/.
+ * A dry run passes { tag: "<short commit>" }: the file is named by the tag and marked "dry-run".
+ */
+export async function runSuite(moduleId, { tag } = {}) {
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
@@ -389,6 +442,7 @@ export async function runSuite(moduleId) {
   });
   sweepSandboxCards();
   activeSuites++;
+  const watch = watchRedWarnings();
   const restoreDice = await overrideDiceEntry();
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
@@ -404,9 +458,15 @@ export async function runSuite(moduleId) {
     activeSuites--;
     await restoreDice();
     if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
+    watch.stop();
   }
   const failed = t.steps.filter(s => !s.pass);
-  const summary = { moduleId, title: entry.title, version, at: new Date().toISOString(), passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped, steps: t.steps.map(({ stack, ...s }) => s) };
+  const summary = {
+    moduleId, title: entry.title, version, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
+    stepCount: t.steps.length, passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped,
+    steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
+  };
+  try { await saveResult(summary); } catch (err) { await log.error("self-test result not saved", err, { moduleId, version, tag }); }
   for (const s of failed) await log.error(`self-test failed: ${s.name}`, new Error(s.error), { version, step: s.name });
   await log.info(`self-test ${t.skipped ? "skipped" : failed.length ? "failed" : "passed"}`, summary);
   return summary;

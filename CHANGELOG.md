@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- Every self-test run saves its result to `Data/usedtp-logs/selftest/`: one file per run (`<module>-<version>-<time>.json`, or the commit for a dry run) and `<module>-latest.json`. It lists each step, pass or fail, the step count and any red warnings during the run with the copy that raised them (installed or branch). Claude reads these on the server, so no screenshot is needed.
+- `runSuite(id, { tag })` marks a dry run with the branch commit.
+
 ## 1.2.0
 - Shared test kit for self-tests: `t.until`, `t.where`, `t.settle`, `t.wallAt`, `t.effectOn`, `t.dropEffects`, `t.messageIds`, `t.newCard`, `t.useActivity`, `t.press`, `t.cardButton`, `t.pause`. Modules used to keep their own copies of these. Known traps are built in: items are found by name, hidden buttons are never clicked, and `settle` waits for the animation after the position.
 - usedtp Logger now has its own self-test (8 steps) that checks the kit on each update.
