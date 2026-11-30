@@ -30,6 +30,8 @@ const STEP_TIMEOUT_MS = 30000;
 const FOLDER = "usedtp self-test";
 const CLIENT = Math.random().toString(36).slice(2, 10);
 let running = false;
+/** True while dryRun has a branch suite registered (B55). */
+let dryRunning = false;
 /*
  * Ids of every actor a suite made in this browser, kept until the page reloads. A module can post a card about a
  * sandbox actor late (after a debounce or a compendium lookup), when the suite and its cleanup are over.
@@ -513,7 +515,8 @@ export async function runSuite(moduleId, { tag } = {}) {
 
 /** Run every suite whose module version has not been tested yet (or all, with force). */
 export async function runPending({ force = false } = {}) {
-  if (running || !game.user?.isGM) return [];
+  // During a dry run the branch suite is registered under the module id: never store its result as the installed one.
+  if (running || dryRunning || !game.user?.isGM) return [];
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
   const ids = [...suites.keys()];
   const versions = await Promise.all(ids.map(id => installedVersion(id)));
@@ -592,7 +595,6 @@ export const dryRunDeps = {
     try { return await import(blob); } finally { URL.revokeObjectURL(blob); }
   }
 };
-let dryRunning = false;
 
 async function fetchBranch(url, { optional = false, as = "json" } = {}) {
   const res = await dryRunDeps.fetch(url, { cache: "no-store" });
@@ -623,7 +625,12 @@ function mergeLang(lang) {
     const last = parts.pop();
     let node = root;
     for (const p of parts) {
-      if (node[p] === undefined) node[p] = {};
+      if (node[p] === undefined) {
+        // A group the loaded strings do not have: removed again on undo.
+        const parent = node;
+        parent[p] = {};
+        undo.push(() => { delete parent[p]; });
+      }
       node = node[p];
       if (!node || typeof node !== "object") break;
     }
