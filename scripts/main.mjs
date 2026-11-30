@@ -68,5 +68,10 @@ Hooks.once("ready", () => {
   setTimeout(() => core.resendQueued(), 3000);
   Hooks.on("userConnected", (user, connected) => core.onUserConnected(user, connected));
   globalThis.addEventListener?.("beforeunload", () => { core.flush(); });
+  try {
+    selfTest.register(MODULE_ID, selfTest.kitSuite, { title: "usedtp Logger" });
+  } catch (err) {
+    core.get(MODULE_ID).error("self-test suite not registered", err);
+  }
   selfTest.scheduleAutoRun();
 });

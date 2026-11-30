@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+- Shared test kit for self-tests: `t.until`, `t.where`, `t.settle`, `t.wallAt`, `t.effectOn`, `t.dropEffects`, `t.messageIds`, `t.newCard`, `t.useActivity`, `t.press`, `t.cardButton`, `t.pause`. Modules used to keep their own copies of these. Known traps are built in: items are found by name, hidden buttons are never clicked, and `settle` waits for the animation after the position.
+- usedtp Logger now has its own self-test (8 steps) that checks the kit on each update.
+
 ## 1.1.6
 - Fixed a 1.1.5 fault: cards about self-test actors were removed while the test was still running, so steps that need a usage card failed (seen with enchantments in Roll Lessons). Cards are now removed only after the test.
 
