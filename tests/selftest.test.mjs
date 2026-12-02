@@ -634,6 +634,7 @@ test("only naming an unknown feature fails the run", async () => {
   assert.deepEqual(r.features, []);
   const mixed = await selfTest.runSuite("mod-unk", { only: ["a", "zzz"] });
   assert.deepEqual(names(mixed), ["s0", "a1", "a2", "unknown feature zzz"], "a known feature beside an unknown one runs, and the run still fails");
+  assert.equal(mixed.failed, 1, JSON.stringify(mixed.steps));
 });
 
 test("an empty only is refused: it would run no feature and pass", async () => {
@@ -666,4 +667,11 @@ test("the installed run is full: runPending never uses only", async () => {
   assert.deepEqual(names(r), ["s0", "a1", "a2", "b1"]);
   assert.deepEqual(r.features, ["a", "b"]);
   assert.equal(r.only, null);
+});
+
+test("a skipped suite run with only stays skipped: no unknown feature failure", async () => {
+  selfTest.register("mod-skip", async t => { t.skip("not ready"); });
+  const r = await selfTest.runSuite("mod-skip", { only: ["a"] });
+  assert.equal(r.skipped, "not ready");
+  assert.equal(r.failed, 0, JSON.stringify(r.steps));
 });
