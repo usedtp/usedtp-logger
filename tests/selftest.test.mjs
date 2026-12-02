@@ -590,3 +590,88 @@ test("the logger's own dryRunSetup runs the kit suite on the branch runner", () 
   assert.equal(s.runner.runSuite, selfTest.runSuite);
   assert.equal(s.runner.register, selfTest.register);
 });
+
+/* ---------- Features and only (B80 Part A) ---------- */
+
+function featureSuite(moduleId) {
+  selfTest.register(moduleId, async t => {
+    await t.step("s0", async () => t.ok(true));
+    await t.feature("a", async () => {
+      await t.step("a1", async () => t.ok(true));
+      await t.step("a2", async () => t.ok(true));
+    });
+    await t.feature("b", async () => {
+      await t.step("b1", async () => t.ok(true));
+    });
+  });
+}
+const names = r => r.steps.map(s => s.name);
+
+test("only one feature: setup and that feature run, the others are skipped whole", async () => {
+  featureSuite("mod-only");
+  const up = uploads.length;
+  const r = await selfTest.runSuite("mod-only", { only: ["b"] });
+  assert.deepEqual(names(r), ["s0", "b1"]);
+  assert.deepEqual(r.features, ["b"]);
+  assert.deepEqual(r.only, ["b"]);
+  assert.equal(r.failed, 0);
+  assert.deepEqual(uploads.slice(up).find(u => u.name === "mod-only-latest.json")?.body.only, ["b"], "result file carries only");
+});
+
+test("no only: everything runs", async () => {
+  featureSuite("mod-all");
+  const r = await selfTest.runSuite("mod-all");
+  assert.deepEqual(names(r), ["s0", "a1", "a2", "b1"]);
+  assert.deepEqual(r.features, ["a", "b"]);
+  assert.equal(r.only, null);
+});
+
+test("only naming an unknown feature fails the run", async () => {
+  featureSuite("mod-unk");
+  const r = await selfTest.runSuite("mod-unk", { only: ["zzz"] });
+  assert.equal(r.failed, 1, JSON.stringify(r.steps));
+  assert.equal(r.steps.find(s => s.name === "unknown feature zzz")?.pass, false);
+  assert.deepEqual(r.features, []);
+  const mixed = await selfTest.runSuite("mod-unk", { only: ["a", "zzz"] });
+  assert.deepEqual(names(mixed), ["s0", "a1", "a2", "unknown feature zzz"], "a known feature beside an unknown one runs, and the run still fails");
+  assert.equal(mixed.failed, 1, JSON.stringify(mixed.steps));
+});
+
+test("an empty only is refused: it would run no feature and pass", async () => {
+  featureSuite("mod-empty");
+  await assert.rejects(selfTest.runSuite("mod-empty", { only: [] }), /only/);
+  await assert.rejects(selfTest.runSuite("mod-empty", { only: "b" }), /only/);
+  await assert.rejects(selfTest.dryRun({ repo: "mod-empty", sha: SHA, only: [] }), /only/);
+});
+
+test("dryRun passes only on to the runner; the result file and the whisper name it", async () => {
+  fakeBranch({ "module.json": { id: "mod-do", title: "Mod DO" } });
+  let seen = "not called";
+  selfTest.dryRunDeps.importModule = async () => ({ dryRunSetup: () => ({
+    suite: async t => { await t.step("s0", async () => t.ok(true)); await t.feature("a", async () => { await t.step("a1", async () => t.ok(true)); }); await t.feature("b", async () => { await t.step("b1", async () => t.ok(true)); }); },
+    runner: { register: selfTest.register, runSuite: (id, o) => { seen = o.only; return selfTest.runSuite(id, o); } }
+  }) });
+  const up = uploads.length; const before = whispers.length;
+  const r = await selfTest.dryRun({ repo: "mod-do", sha: SHA, only: ["b"] });
+  assert.deepEqual(seen, ["b"], "runSuite called with only");
+  assert.deepEqual(names(r), ["s0", "b1"]);
+  assert.deepEqual(uploads.slice(up).find(u => /^mod-do-0123456-/.test(u.name))?.body.only, ["b"]);
+  assert.match(whispers.slice(before)[0].content, /only b/);
+});
+
+test("the installed run is full: runPending never uses only", async () => {
+  featureSuite("mod-pend");
+  await game.settings.set("usedtp-logger", "selfTestLock", {});
+  const results = await selfTest.runPending({ force: true, only: ["b"] });
+  const r = results.find(x => x.moduleId === "mod-pend");
+  assert.deepEqual(names(r), ["s0", "a1", "a2", "b1"]);
+  assert.deepEqual(r.features, ["a", "b"]);
+  assert.equal(r.only, null);
+});
+
+test("a skipped suite run with only stays skipped: no unknown feature failure", async () => {
+  selfTest.register("mod-skip", async t => { t.skip("not ready"); });
+  const r = await selfTest.runSuite("mod-skip", { only: ["a"] });
+  assert.equal(r.skipped, "not ready");
+  assert.equal(r.failed, 0, JSON.stringify(r.steps));
+});

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0
+- Self-tests can run one feature alone. A suite marks its features with `await t.feature("<id>", async () => { ... })`; `dryRun({ repo, sha, only: ["<id>"] })` runs the setup steps and those features and skips the others. An id the suite does not have fails the run. Result files add `only` and `features`. The installed run after an update is always full.
+
 ## 1.3.0
 - One shared dry run for every module: `UsedtpLogger.selfTest.dryRun({ repo, sha })` loads the module from that pushed commit, adds its English strings, runs its self-test, saves the result under the short commit, whispers it to the GM and puts the installed suite and strings back. Each module exports `dryRunSetup()` from `scripts/selftest.mjs`. This replaces the per-module dry-run macros.
 - Red warnings in a self-test result now name the step, and a "does not exist" warning lists every delete of that document in the run with the copy that made it (installed or branch).
