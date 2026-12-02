@@ -86,6 +86,18 @@ export class TestContext {
     this.created = [];
     this.messages = new Set();
     this.restore = [];
+    /** Feature ids to run (null: all), the ids that ran, and every id the suite reached (B80). */
+    this.only = null;
+    this.features = [];
+    this.reached = new Set();
+  }
+
+  /** One feature of a suite. Steps outside any feature are setup and always run. A feature not in `only` is skipped whole. */
+  async feature(id, fn) {
+    this.reached.add(id);
+    if (this.only && !this.only.includes(id)) return;
+    if (!this.features.includes(id)) this.features.push(id);
+    await fn();
   }
 
   /* checks */
@@ -464,17 +476,27 @@ async function saveResult(result) {
   }
 }
 
+/** `only` is null (everything) or a list of feature ids. An empty list would run no feature and pass. */
+function checkOnly(only) {
+  if (only === undefined || only === null) return null;
+  if (!Array.isArray(only) || !only.length || only.some(id => typeof id !== "string" || !id)) throw new Error("only must be a non-empty list of feature ids, such as [\"bar\"]");
+  return [...only];
+}
+
 /**
  * Run one suite now. Returns its summary, also saved to Data/usedtp-logs/selftest/.
  * A dry run passes { tag: "<short commit>" }: the file is named by the tag and marked "dry-run".
+ * { only: ["<feature>"] } runs the setup steps and those features (t.feature); an id the suite never reaches fails the run.
  */
-export async function runSuite(moduleId, { tag } = {}) {
+export async function runSuite(moduleId, { tag, only } = {}) {
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
   const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
   const version = await installedVersion(moduleId);
+  const wanted = checkOnly(only);
   const t = new TestContext(moduleId);
+  t.only = wanted;
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
@@ -489,6 +511,9 @@ export async function runSuite(moduleId, { tag } = {}) {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
     if (modeKey) await game.settings.set("core", modeKey, modeKey === "messageMode" ? "gm" : "gmroll");
     await entry.suite(t);
+    for (const id of t.skipped ? [] : wanted ?? []) {
+      if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
+    }
   } catch (err) {
     t.steps.push({ name: "suite setup", pass: false, error: err?.message ?? String(err), stack: err?.stack });
   } finally {
@@ -504,7 +529,7 @@ export async function runSuite(moduleId, { tag } = {}) {
   const failed = t.steps.filter(s => !s.pass);
   const summary = {
     moduleId, title: entry.title, version, loadedVersion, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
-    stepCount: t.steps.length, passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped,
+    only: wanted, features: t.features, stepCount: t.steps.length, passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped,
     steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
   };
   try { await saveResult(summary); } catch (err) { await log.error("self-test result not saved", err, { moduleId, version, tag }); }
@@ -661,7 +686,7 @@ async function importBranch(base, moduleId) {
 }
 
 async function whisperDryRun(r) {
-  const head = `${esc(r.title)} dry run (${esc(r.tag)}): ${r.passed} passed, ${r.failed} failed${r.skipped ? `, skipped (${esc(r.skipped)})` : ""}`;
+  const head = `${esc(r.title)} dry run (${esc(r.tag)}${r.only ? `, only ${esc(r.only.join(", "))}` : ""}): ${r.passed} passed, ${r.failed} failed${r.skipped ? `, skipped (${esc(r.skipped)})` : ""}`;
   const fails = (r.steps ?? []).filter(s => !s.pass).map(s => `<li><b>FAIL</b> ${esc(s.name)}: ${esc(s.error)}</li>`).join("");
   const reds = (r.redWarnings ?? []).map(w => {
     const rows = (w.deletes ?? []).map(d => `<li>${esc(d.type)} ${esc(d.name)} | step: ${esc(d.step)} | ${esc(d.source)}</li>`).join("");
@@ -677,15 +702,17 @@ async function whisperDryRun(r) {
 /**
  * Dry-run a module's self-test from a pushed commit, before it is installed:
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>" })
+ *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", only: ["walls"] })  // one feature
  * Loads github.com/<owner>/<repo> at that commit (jsDelivr), merges its English lang file, calls dryRunSetup()
  * exported by its scripts/selftest.mjs, runs the suite tagged with the short commit (result file
  * <id>-<sha7>-<time>.json), traces red warnings to the copy that raised them, whispers the result to this GM,
  * then puts back the installed suite and strings. dryRunSetup() returns { suite, title?, runner?, cleanup? }.
  * Hooks a branch registers in dryRunSetup stay until the page reloads.
  */
-export async function dryRun({ repo, sha, owner = "usedtp" } = {}) {
+export async function dryRun({ repo, sha, owner = "usedtp", only } = {}) {
   if (!repo || !/^[\w.-]+$/.test(String(repo))) throw new Error("dryRun needs { repo }: the GitHub repository name");
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error("dryRun needs { sha }: the full 40-character commit");
+  const wanted = checkOnly(only);
   if (dryRunning || running) {
     ui.notifications?.warn(game.i18n.localize("USEDTPLOG.selfTest.dryRunBusy"));
     return null;
@@ -716,11 +743,11 @@ export async function dryRun({ repo, sha, owner = "usedtp" } = {}) {
     }
     runner.register(moduleId, setup.suite, { title: setup.title ?? title });
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.dryRunStarted", { title, tag }));
-    result = await runner.runSuite(moduleId, { tag });
+    result = await runner.runSuite(moduleId, { tag, only: wanted });
   } catch (err) {
     await getLogger(MODULE_ID).error(`dry run did not start: ${repo}@${tag}`, err, { repo, sha });
     result = {
-      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), stepCount: 1, passed: 0, failed: 1, skipped: null,
+      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), only: wanted, features: [], stepCount: 1, passed: 0, failed: 1, skipped: null,
       steps: [{ name: "dry run setup", pass: false, error: err?.message ?? String(err) }], redWarnings: []
     };
     try { await saveResult(result); } catch (e) { await getLogger(MODULE_ID).error("dry run result not saved", e, { repo, tag }); }
