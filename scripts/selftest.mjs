@@ -100,6 +100,8 @@ export class TestContext {
     this.resume = false;
     this.resumed = [];
     this.resumedNotRun = [];
+    /** The parts as saved before this run: only these can be resumed, never one this run saved itself. */
+    this.saved = {};
     this.steps = [];
     this.skipped = null;
     this.created = [];
@@ -115,15 +117,17 @@ export class TestContext {
   async feature(id, fn) {
     this.reached.add(id);
     if (this.only && !this.only.includes(id)) return;
-    const saved = this.resume ? this.parts?.parts?.[id] : null;
+    if (this.resumed.includes(id)) return;
+    const first = !this.features.includes(id);
+    const saved = this.resume && first ? this.saved[id] : null;
     if (saved && saved.failed === 0 && !(this.layout && saved.notRun)) {
       this.resumed.push(id);
       this.resumedNotRun.push(...(saved.notRunSteps ?? []));
       return;
     }
-    if (!this.features.includes(id)) this.features.push(id);
+    if (first) this.features.push(id);
     // A part about to run again loses its old pass first: a run lost half way must not leave it behind.
-    if (this.parts?.parts?.[id]) { delete this.parts.parts[id]; await this.savePart(); }
+    if (first && this.parts?.parts?.[id]) { delete this.parts.parts[id]; await this.savePart(); }
     const from = this.steps.length;
     const start = Date.now();
     let crashed = true;
@@ -134,10 +138,16 @@ export class TestContext {
       await this.checkLeftBehind(id);
       const mine = this.steps.slice(from);
       if (this.parts) {
-        this.parts.parts[id] = {
-          passed: passedCount(mine), failed: failedCount(mine) + (crashed ? 1 : 0), notRun: notRunOf(mine).length,
-          notRunSteps: notRunOf(mine), ms: Date.now() - start, at: new Date().toISOString()
-        };
+        // A feature that skipped the suite proved nothing: it keeps no part. A second block of one id adds to the first.
+        if (this.skipped) delete this.parts.parts[id];
+        else {
+          const before = first ? null : this.parts.parts[id];
+          const notRun = [...(before?.notRunSteps ?? []), ...notRunOf(mine)];
+          this.parts.parts[id] = {
+            passed: (before?.passed ?? 0) + passedCount(mine), failed: (before?.failed ?? 0) + failedCount(mine) + (crashed ? 1 : 0),
+            notRun: notRun.length, notRunSteps: notRun, ms: (before?.ms ?? 0) + Date.now() - start, at: new Date().toISOString()
+          };
+        }
         await this.savePart();
       }
     }
@@ -609,6 +619,7 @@ export async function runSuite(moduleId, { tag, only, resume = false, sha = null
   t.resume = !!resume;
   const kind = tag ? "dry-run" : "installed";
   t.parts = await loadParts({ moduleId, runId: t.runId, version, sha: tag ? sha ?? tag : null, kind, tag: tag ?? null });
+  t.saved = { ...t.parts.parts };
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
@@ -993,6 +1004,27 @@ export async function kitSuite(t) {
     let error = null;
     try { await t.useActivity(actor, "Dagger", "no such activity"); } catch (err) { error = err; }
     t.ok(error && /attack/.test(error.message), `missing activity lists what the item has: ${error?.message}`);
+  });
+
+  await t.step("Run flag: the scene, the actor and a card made during the run carry this run's id", async () => {
+    t.ok(t.runId, "the run has an id");
+    t.equal(t.sceneDoc.getFlag("usedtp-logger", "run"), t.runId, "scene flag");
+    t.equal(actor.getFlag("usedtp-logger", "run"), t.runId, "actor flag");
+    t.ok(card, "card from the newCard step");
+    t.equal(game.messages.get(card.id)?.getFlag("usedtp-logger", "run"), t.runId, "card flag, set before the card was saved");
+  });
+
+  await t.feature("kit-parts", async () => {
+    await t.step("Parts: a check inside a feature", async () => { t.ok(t.parts, "the run keeps parts"); });
+  });
+  await t.step("Parts: the saved parts file can be read back from the server", async () => {
+    const res = await fetch("/usedtp-logs/selftest/usedtp-logger-parts.json", { cache: "no-store" });
+    t.equal(res.status, 200, "parts file served");
+    const saved = await res.json();
+    t.equal(saved.kind, t.parts.kind, "kind");
+    t.equal(saved.sha, t.parts.sha, "commit");
+    t.equal(saved.parts?.["kit-parts"]?.passed, 1, `kit-parts part: ${JSON.stringify(saved.parts)}`);
+    t.equal(saved.parts?.["kit-parts"]?.failed, 0, "no failure in it");
   });
 }
 

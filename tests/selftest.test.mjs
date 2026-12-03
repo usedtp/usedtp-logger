@@ -884,3 +884,97 @@ test("installed run never resumes", async () => {
     assert.deepEqual(r.resumed, []);
   } finally { restore(); }
 });
+
+/* ---------- 1.5.0 review: resume must never turn a failure or a step that never ran into green ---------- */
+
+test("an id used twice in one run: a failure in the first block is kept, and the second block still runs", async () => {
+  selfTest.register("mod-twice", async t => {
+    await t.feature("a", async () => { await t.step("bad", async () => t.ok(false, "first block fails")); });
+    await t.feature("a", async () => { await t.step("good", async () => t.ok(true)); });
+  });
+  const up = uploads.length;
+  const r = await selfTest.runSuite("mod-twice");
+  assert.deepEqual(names(r), ["bad", "good"]);
+  const part = lastParts("mod-twice", up).parts.a;
+  assert.equal(part.failed, 1, JSON.stringify(part));
+  assert.equal(part.passed, 1, JSON.stringify(part));
+  const resumed = await selfTest.runSuite("mod-twice", { resume: true });
+  assert.deepEqual(names(resumed), ["bad", "good"], "no saved part: both blocks run on resume too");
+  assert.equal(resumed.failed, 1);
+});
+
+test("a feature that skips the suite is never saved as passed", async () => {
+  let skip = true;
+  selfTest.register("mod-skipf", async t => {
+    await t.feature("a", async () => { if (skip) return t.skip("no pack"); await t.step("a1", async () => t.ok(true)); });
+  });
+  const up = uploads.length;
+  const first = await selfTest.runSuite("mod-skipf");
+  assert.equal(first.skipped, "no pack");
+  const saved = lastParts("mod-skipf", up);
+  assert.equal(saved?.parts?.a, undefined, JSON.stringify(saved));
+  skip = false;
+  const restore = serveParts(saved ? { ...saved, moduleId: "mod-skipf" } : null);
+  try {
+    const r = await selfTest.runSuite("mod-skipf", { resume: true });
+    assert.deepEqual(names(r), ["a1"]);
+    assert.deepEqual(r.resumed, []);
+  } finally { restore(); }
+});
+
+test("installed parts of another version, or of a dry run, are not resumed", async () => {
+  for (const [id, over] of [["mod-oldver", { version: "0.9.0" }], ["mod-otherkind", { kind: "dry-run", sha: SHA }]]) {
+    abSuite(id);
+    const restore = serveParts(partsFile(id, { a: donePart() }, over));
+    try {
+      const r = await selfTest.runSuite(id, { resume: true });
+      assert.deepEqual(names(r), ["s0", "a1", "b1"], id);
+      assert.deepEqual(r.resumed, [], id);
+    } finally { restore(); }
+  }
+});
+
+test("sweep removes old-run cards, combats and scenes too", async () => {
+  const gone = [];
+  const doc = id => ({ id, flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push(id) });
+  const before = { actors: game.actors, scenes: game.scenes, combats: game.combats, messages: game.messages };
+  Object.assign(game, { actors: [], scenes: { contents: [doc("S")] }, combats: [doc("C")], messages: { contents: [doc("M")] } });
+  try {
+    await selfTest.sweepRuns("now");
+    assert.deepEqual(gone, ["M", "C", "S"]);
+  } finally { Object.assign(game, before); }
+});
+
+test("scenes and combats made by the runner carry the run flag", async () => {
+  const made = {};
+  const before = { Scene: globalThis.Scene, Combat: globalThis.Combat, canvas: globalThis.canvas };
+  globalThis.Scene = { create: async d => { made.scene = d; return { id: "sc", ...d, view: async () => { globalThis.canvas = { ready: true, scene: { id: "sc" } }; }, delete: async () => {} }; } };
+  globalThis.Combat = { create: async d => { made.combat = d; return { id: "co", ...d, createEmbeddedDocuments: async () => [], startCombat: async () => {}, delete: async () => {} }; } };
+  let runId;
+  selfTest.register("mod-sc", async t => { runId = t.runId; await t.scene(); await t.combat([]); });
+  try {
+    const r = await selfTest.runSuite("mod-sc");
+    assert.equal(r.failed, 0, JSON.stringify(r.steps));
+    assert.equal(made.scene.flags["usedtp-logger"].run, runId);
+    assert.equal(made.combat.flags["usedtp-logger"].run, runId);
+  } finally { Object.assign(globalThis, before); }
+});
+
+test("both whispers list what did not run; the stored state counts it; a throwing afterFeature fails the feature", async () => {
+  selfTest.register("mod-wh", async t => {
+    t.afterFeature = async () => { throw new Error("cannot compare"); };
+    await t.feature("a", async () => { await t.step("layout", async () => t.notRun("dry run: bar layout")); });
+  });
+  await game.settings.set("usedtp-logger", "selfTestLock", {});
+  const before = whispers.length;
+  const r = (await selfTest.runPending({ force: true })).find(x => x.moduleId === "mod-wh");
+  assert.equal(r.failed, 1, JSON.stringify(r.steps));
+  assert.match(r.steps.find(s => s.name === "left behind: a").error, /cannot compare/);
+  assert.match(whispers.slice(before).at(-1).content, /NOT RUN<\/b> layout: dry run: bar layout/);
+  assert.equal(store.get("usedtp-logger.selfTestState")["mod-wh"].notRun, 1);
+  fakeBranch({ "module.json": { id: "mod-whd", title: "Mod WHD" } });
+  selfTest.dryRunDeps.importModule = async () => ({ dryRunSetup: () => ({ suite: async t => { await t.step("layout", async () => t.notRun("dry run: bar layout")); } }) });
+  const mark = whispers.length;
+  await selfTest.dryRun({ repo: "mod-whd", sha: SHA });
+  assert.match(whispers.slice(mark)[0].content, /NOT RUN<\/b> layout: dry run: bar layout/);
+});
