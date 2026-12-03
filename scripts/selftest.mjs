@@ -1023,6 +1023,8 @@ export async function kitSuite(t) {
     const saved = await res.json();
     t.equal(saved.kind, t.parts.kind, "kind");
     t.equal(saved.sha, t.parts.sha, "commit");
+    // A resumed kit-parts uploads nothing; otherwise the file must be the one this run wrote, not an older one.
+    if (!t.resumed.includes("kit-parts")) t.equal(saved.runId, t.runId, "written by this run");
     t.equal(saved.parts?.["kit-parts"]?.passed, 1, `kit-parts part: ${JSON.stringify(saved.parts)}`);
     t.equal(saved.parts?.["kit-parts"]?.failed, 0, "no failure in it");
   });
