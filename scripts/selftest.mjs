@@ -28,6 +28,8 @@ const AUTO_DELAY_MS = 8000;
 const LOCK_MS = 700;
 const STEP_TIMEOUT_MS = 30000;
 const FOLDER = "usedtp self-test";
+/** Flag scope that marks what a run made (flags["usedtp-logger"].run = runId), so a resumed run can remove a lost run's leftovers. */
+const FLAG_SCOPE = MODULE_ID;
 const CLIENT = Math.random().toString(36).slice(2, 10);
 let running = false;
 /** True while dryRun has a branch suite registered (B55). */
@@ -76,11 +78,28 @@ export function register(moduleId, suite, { title } = {}) {
 export const registeredSuites = () => [...suites.keys()];
 
 class AssertionError extends Error {}
+/** Thrown by t.notRun: the step is recorded as not run, never as passed (B85). */
+class NotRunError extends Error {}
+
+const newRunId = () => globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18);
+const passedCount = steps => steps.filter(s => s.pass === true).length;
+const failedCount = steps => steps.filter(s => s.pass === false).length;
+const notRunOf = steps => steps.filter(s => s.notRun !== undefined).map(s => ({ name: s.name, reason: s.notRun }));
 
 /** Everything a suite gets: steps, checks, and a sandbox it does not have to clean up. */
 export class TestContext {
-  constructor(moduleId) {
+  constructor(moduleId, { runId = newRunId(), layout = false } = {}) {
     this.moduleId = moduleId;
+    this.runId = runId;
+    /** True when the run asked for the steps a dry run normally leaves out (dryRun({ layout: true }), B84). */
+    this.layout = layout;
+    /** A suite may set this to `async id => differences`, run after each feature. Anything listed fails the run. */
+    this.afterFeature = null;
+    /** Parts file of this run, the ids skipped because their saved part passed, and what those parts had not run. */
+    this.parts = null;
+    this.resume = false;
+    this.resumed = [];
+    this.resumedNotRun = [];
     this.steps = [];
     this.skipped = null;
     this.created = [];
@@ -96,8 +115,50 @@ export class TestContext {
   async feature(id, fn) {
     this.reached.add(id);
     if (this.only && !this.only.includes(id)) return;
+    const saved = this.resume ? this.parts?.parts?.[id] : null;
+    if (saved && saved.failed === 0 && !(this.layout && saved.notRun)) {
+      this.resumed.push(id);
+      this.resumedNotRun.push(...(saved.notRunSteps ?? []));
+      return;
+    }
     if (!this.features.includes(id)) this.features.push(id);
-    await fn();
+    // A part about to run again loses its old pass first: a run lost half way must not leave it behind.
+    if (this.parts?.parts?.[id]) { delete this.parts.parts[id]; await this.savePart(); }
+    const from = this.steps.length;
+    const start = Date.now();
+    let crashed = true;
+    try {
+      await fn();
+      crashed = false;
+    } finally {
+      await this.checkLeftBehind(id);
+      const mine = this.steps.slice(from);
+      if (this.parts) {
+        this.parts.parts[id] = {
+          passed: passedCount(mine), failed: failedCount(mine) + (crashed ? 1 : 0), notRun: notRunOf(mine).length,
+          notRunSteps: notRunOf(mine), ms: Date.now() - start, at: new Date().toISOString()
+        };
+        await this.savePart();
+      }
+    }
+  }
+
+  async checkLeftBehind(id) {
+    if (!this.afterFeature) return;
+    const name = `left behind: ${id}`;
+    let diff;
+    try {
+      diff = await Promise.race([this.afterFeature(id), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("afterFeature timed out"); })]);
+    } catch (err) {
+      this.steps.push({ name, pass: false, error: `afterFeature failed: ${err?.message ?? err}`, stack: err?.stack });
+      return;
+    }
+    const list = [].concat(diff ?? []).filter(Boolean);
+    if (list.length) this.steps.push({ name, pass: false, error: list.join("; ") });
+  }
+
+  async savePart() {
+    try { await saveParts(this.parts); } catch (err) { await getLogger(this.moduleId).warn("self-test parts not saved", { moduleId: this.moduleId, error: err?.message }); }
   }
 
   /* checks */
@@ -106,6 +167,8 @@ export class TestContext {
     if (actual !== expected) throw new AssertionError(`${message ?? "values differ"}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
   }
   skip(reason) { this.skipped = String(reason ?? "skipped"); }
+  /** Inside a step: this check cannot run here. The step is recorded as not run with the reason. */
+  notRun(reason) { throw new NotRunError(String(reason ?? "not run")); }
 
   /** Poll until fn returns something truthy. */
   async waitFor(fn, { timeout = 5000, interval = 100, message = "condition" } = {}) {
@@ -126,12 +189,18 @@ export class TestContext {
       await Promise.race([fn(), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("step timed out"); })]);
       this.steps.push({ name, pass: true, ms: Date.now() - start });
     } catch (err) {
-      this.steps.push({ name, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
+      if (err instanceof NotRunError) this.steps.push({ name, pass: null, notRun: err.message, ms: Date.now() - start });
+      else this.steps.push({ name, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
     }
   }
 
   /* sandbox */
   track(doc) { if (doc) this.created.push(doc); return doc; }
+
+  /** Creation data with this run's flag added. */
+  marked(data) {
+    return { ...data, flags: { ...data.flags, [FLAG_SCOPE]: { ...data.flags?.[FLAG_SCOPE], run: this.runId } } };
+  }
 
   async folder(type) {
     const existing = game.folders.find(f => f.type === type && f.name === FOLDER);
@@ -142,10 +211,10 @@ export class TestContext {
   /** A hidden scene, viewed only by this GM browser while the suite runs. */
   async scene(data = {}) {
     const folder = await this.folder("Scene");
-    const scene = this.track(await Scene.create({
+    const scene = this.track(await Scene.create(this.marked({
       name: `${FOLDER}: ${this.moduleId}`, folder: folder.id, navigation: false,
       width: 1400, height: 1000, padding: 0, grid: { size: 100 }, ownership: { default: 0 }, ...data
-    }));
+    })));
     const previous = game.scenes.viewed;
     if (previous && previous.id !== scene.id) this.restore.push(() => previous.view());
     await scene.view();
@@ -156,7 +225,7 @@ export class TestContext {
 
   async actor(data) {
     const folder = await this.folder("Actor");
-    const actor = this.track(await Actor.create({ ownership: { default: 0 }, ...data, folder: folder.id }));
+    const actor = this.track(await Actor.create(this.marked({ ownership: { default: 0 }, ...data, folder: folder.id })));
     if (actor) sandboxActors.add(actor.id);
     return actor;
   }
@@ -188,7 +257,7 @@ export class TestContext {
   /** Start a combat on the sandbox scene. Combatants act in the order given. */
   async combat(tokens) {
     const scene = this.sceneDoc;
-    const combat = this.track(await Combat.create({ scene: scene.id, active: true }));
+    const combat = this.track(await Combat.create(this.marked({ scene: scene.id, active: true })));
     await combat.createEmbeddedDocuments("Combatant", tokens.map((t, i) => ({
       tokenId: t.id, sceneId: scene.id, actorId: t.actorId, initiative: 100 - i
     })));
@@ -457,7 +526,7 @@ function watchRedWarnings(stepName = () => null) {
 
 const stamp = iso => iso.slice(0, 19).replace(/-/g, "").replace(/:/g, "").replace("T", "-");
 
-async function saveResult(result) {
+async function uploadJson(name, body) {
   const FP = foundry.applications.apps.FilePicker.implementation ?? foundry.applications.apps.FilePicker;
   const parts = RESULT_DIR.split("/");
   for (let i = 1; i <= parts.length; i++) {
@@ -468,12 +537,50 @@ async function saveResult(result) {
     if (!exists) { try { await FP.createDirectory("data", p, {}); } catch (err) { /* made elsewhere */ } }
     madeResultDirs.add(p);
   }
-  const body = JSON.stringify(result, null, 1);
+  const res = await FP.upload("data", RESULT_DIR, new File([JSON.stringify(body, null, 1)], name, { type: "application/json" }), {}, { notify: false });
+  if (res === false) throw new Error(`upload refused: ${name}`);
+}
+
+async function saveResult(result) {
   const label = String(result.tag ?? result.version).replace(/[^\w.-]/g, "_");
-  for (const name of [`${result.moduleId}-${label}-${stamp(result.at)}.json`, `${result.moduleId}-latest.json`]) {
-    const res = await FP.upload("data", RESULT_DIR, new File([body], name, { type: "application/json" }), {}, { notify: false });
-    if (res === false) throw new Error(`upload refused: ${name}`);
+  for (const name of [`${result.moduleId}-${label}-${stamp(result.at)}.json`, `${result.moduleId}-latest.json`]) await uploadJson(name, result);
+}
+
+/* ---------- Parts (B85): which features of this commit or version already passed, so a run can be resumed ---------- */
+
+const partsName = moduleId => `${moduleId}-parts.json`;
+const saveParts = file => uploadJson(partsName(file.moduleId), file);
+
+/** The parts file of this commit (dry run) or version (installed). Another one's file is not used and gets replaced. */
+async function loadParts({ moduleId, runId, version, sha, kind, tag }) {
+  const fresh = { moduleId, runId, version, sha, kind, tag, parts: {} };
+  try {
+    const res = await globalThis.fetch(`/${RESULT_DIR}/${partsName(moduleId)}`, { cache: "no-store" });
+    if (!res?.ok) return fresh;
+    const old = await res.json();
+    const same = old?.kind === kind && (kind === "dry-run" ? old.sha === sha : old.version === version);
+    return same ? { ...fresh, parts: { ...old.parts } } : fresh;
+  } catch (err) {
+    return fresh;
   }
+}
+
+/** Documents a run can leave behind in the world, in the order they are removed. */
+const RUN_COLLECTIONS = ["messages", "combats", "scenes", "actors"];
+
+/** Delete every document an earlier run made and did not remove. Documents with no run flag are never touched. */
+export async function sweepRuns(runId) {
+  const swept = [];
+  for (const key of RUN_COLLECTIONS) {
+    for (const doc of Array.from(game[key]?.contents ?? game[key] ?? [])) {
+      const run = doc?.flags?.[FLAG_SCOPE]?.run;
+      if (!run || run === runId) continue;
+      try { await doc.delete(); swept.push(doc.id); } catch (err) {
+        await getLogger(MODULE_ID).warn("self-test leftover not removed", { collection: key, id: doc.id, error: err?.message });
+      }
+    }
+  }
+  return swept;
 }
 
 /** `only` is null (everything) or a list of feature ids. An empty list would run no feature and pass. */
@@ -487,21 +594,29 @@ function checkOnly(only) {
  * Run one suite now. Returns its summary, also saved to Data/usedtp-logs/selftest/.
  * A dry run passes { tag: "<short commit>" }: the file is named by the tag and marked "dry-run".
  * { only: ["<feature>"] } runs the setup steps and those features (t.feature); an id the suite never reaches fails the run.
+ * { resume: true } skips a feature that already passed for this commit (dry run) or version, and first removes what a
+ * lost run left in the world. { layout: true } asks the suite to run the steps a dry run normally leaves out.
  */
-export async function runSuite(moduleId, { tag, only } = {}) {
+export async function runSuite(moduleId, { tag, only, resume = false, sha = null, layout = false } = {}) {
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
   const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
   const version = await installedVersion(moduleId);
   const wanted = checkOnly(only);
-  const t = new TestContext(moduleId);
+  const t = new TestContext(moduleId, { layout: !!layout });
   t.only = wanted;
+  t.resume = !!resume;
+  const kind = tag ? "dry-run" : "installed";
+  t.parts = await loadParts({ moduleId, runId: t.runId, version, sha: tag ? sha ?? tag : null, kind, tag: tag ?? null });
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
   const hook = Hooks.on("createChatMessage", m => {
     if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) t.messages.add(m.id);
+  });
+  const stampCard = Hooks.on("preCreateChatMessage", m => {
+    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) m.updateSource?.({ [`flags.${FLAG_SCOPE}.run`]: t.runId });
   });
   sweepSandboxCards();
   activeSuites++;
@@ -510,6 +625,7 @@ export async function runSuite(moduleId, { tag, only } = {}) {
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
     if (modeKey) await game.settings.set("core", modeKey, modeKey === "messageMode" ? "gm" : "gmroll");
+    if (t.resume) await sweepRuns(t.runId);
     await entry.suite(t);
     for (const id of t.skipped ? [] : wanted ?? []) {
       if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
@@ -519,6 +635,7 @@ export async function runSuite(moduleId, { tag, only } = {}) {
   } finally {
     await t.cleanup();
     Hooks.off("createChatMessage", hook);
+    Hooks.off("preCreateChatMessage", stampCard);
     // Cards that arrived while cleanup was already past its message step.
     await t.removeMessages();
     activeSuites--;
@@ -526,10 +643,12 @@ export async function runSuite(moduleId, { tag, only } = {}) {
     if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
     watch.stop();
   }
-  const failed = t.steps.filter(s => !s.pass);
+  const failed = t.steps.filter(s => s.pass === false);
+  const notRunSteps = [...notRunOf(t.steps), ...t.resumedNotRun];
   const summary = {
-    moduleId, title: entry.title, version, loadedVersion, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
-    only: wanted, features: t.features, stepCount: t.steps.length, passed: t.steps.length - failed.length, failed: failed.length, skipped: t.skipped,
+    moduleId, title: entry.title, version, loadedVersion, kind, tag: tag ?? null, at: new Date().toISOString(),
+    only: wanted, features: t.features, resumed: t.resumed, stepCount: t.steps.length, passed: passedCount(t.steps), failed: failed.length,
+    notRun: notRunSteps.length, notRunSteps, skipped: t.skipped,
     steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
   };
   try { await saveResult(summary); } catch (err) { await log.error("self-test result not saved", err, { moduleId, version, tag }); }
@@ -561,7 +680,7 @@ export async function runPending({ force = false } = {}) {
       results.push(r);
       // A skipped suite is not marked as tested, so it runs again on the next load.
       if (!r.skipped) {
-        state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed };
+        state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed, notRun: r.notRun };
         await game.settings.set(MODULE_ID, "selfTestState", state);
       }
     }
@@ -594,11 +713,16 @@ async function releaseRun() {
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 
+const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun ?? 0} not run`;
+/** Each step that did not run, with why. */
+const notRunList = r => (r.notRunSteps ?? []).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`).join("");
+
 async function whisperSummary(results) {
   const rows = results.map(r => {
-    const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${r.failed} failed</b>, ${r.passed} passed` : `${r.passed} passed`;
-    const fails = r.steps.filter(s => !s.pass).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
-    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${fails ? `<ul>${fails}</ul>` : ""}</li>`;
+    const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
+    const fails = r.steps.filter(s => s.pass === false).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
+    const rows = fails + notRunList(r);
+    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
   }).join("");
   await ChatMessage.implementation.create({
     content: `<b>usedtp self-test</b><ul>${rows}</ul>`,
@@ -686,14 +810,15 @@ async function importBranch(base, moduleId) {
 }
 
 async function whisperDryRun(r) {
-  const head = `${esc(r.title)} dry run (${esc(r.tag)}${r.only ? `, only ${esc(r.only.join(", "))}` : ""}): ${r.passed} passed, ${r.failed} failed${r.skipped ? `, skipped (${esc(r.skipped)})` : ""}`;
-  const fails = (r.steps ?? []).filter(s => !s.pass).map(s => `<li><b>FAIL</b> ${esc(s.name)}: ${esc(s.error)}</li>`).join("");
+  const resumed = r.resumed?.length ? `, resumed ${esc(r.resumed.join(", "))}` : "";
+  const head = `${esc(r.title)} dry run (${esc(r.tag)}${r.only ? `, only ${esc(r.only.join(", "))}` : ""}${resumed}): ${counts(r)}${r.skipped ? `, skipped (${esc(r.skipped)})` : ""}`;
+  const fails = (r.steps ?? []).filter(s => s.pass === false).map(s => `<li><b>FAIL</b> ${esc(s.name)}: ${esc(s.error)}</li>`).join("");
   const reds = (r.redWarnings ?? []).map(w => {
     const rows = (w.deletes ?? []).map(d => `<li>${esc(d.type)} ${esc(d.name)} | step: ${esc(d.step)} | ${esc(d.source)}</li>`).join("");
     return `<li>${esc(w.message)} | ${esc(w.source)} | step: ${esc(w.step)}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
   }).join("");
   await ChatMessage.implementation.create({
-    content: `<b>${head}</b><ul>${fails}</ul><b>Red warnings: ${(r.redWarnings ?? []).length}</b><ul>${reds}</ul>`,
+    content: `<b>${head}</b><ul>${fails}${notRunList(r)}</ul><b>Red warnings: ${(r.redWarnings ?? []).length}</b><ul>${reds}</ul>`,
     whisper: [game.user.id],
     speaker: { alias: "usedtp dry run" }
   });
@@ -703,13 +828,14 @@ async function whisperDryRun(r) {
  * Dry-run a module's self-test from a pushed commit, before it is installed:
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>" })
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", only: ["walls"] })  // one feature
+ *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", resume: true })     // skip what passed
  * Loads github.com/<owner>/<repo> at that commit (jsDelivr), merges its English lang file, calls dryRunSetup()
  * exported by its scripts/selftest.mjs, runs the suite tagged with the short commit (result file
  * <id>-<sha7>-<time>.json), traces red warnings to the copy that raised them, whispers the result to this GM,
  * then puts back the installed suite and strings. dryRunSetup() returns { suite, title?, runner?, cleanup? }.
  * Hooks a branch registers in dryRunSetup stay until the page reloads.
  */
-export async function dryRun({ repo, sha, owner = "usedtp", only } = {}) {
+export async function dryRun({ repo, sha, owner = "usedtp", only, resume = false, layout = false } = {}) {
   if (!repo || !/^[\w.-]+$/.test(String(repo))) throw new Error("dryRun needs { repo }: the GitHub repository name");
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error("dryRun needs { sha }: the full 40-character commit");
   const wanted = checkOnly(only);
@@ -743,11 +869,11 @@ export async function dryRun({ repo, sha, owner = "usedtp", only } = {}) {
     }
     runner.register(moduleId, setup.suite, { title: setup.title ?? title });
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.dryRunStarted", { title, tag }));
-    result = await runner.runSuite(moduleId, { tag, only: wanted });
+    result = await runner.runSuite(moduleId, { tag, sha, only: wanted, resume: !!resume, layout: !!layout });
   } catch (err) {
     await getLogger(MODULE_ID).error(`dry run did not start: ${repo}@${tag}`, err, { repo, sha });
     result = {
-      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), only: wanted, features: [], stepCount: 1, passed: 0, failed: 1, skipped: null,
+      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), only: wanted, features: [], resumed: [], stepCount: 1, passed: 0, failed: 1, notRun: 0, notRunSteps: [], skipped: null,
       steps: [{ name: "dry run setup", pass: false, error: err?.message ?? String(err) }], redWarnings: []
     };
     try { await saveResult(result); } catch (e) { await getLogger(MODULE_ID).error("dry run result not saved", e, { repo, tag }); }

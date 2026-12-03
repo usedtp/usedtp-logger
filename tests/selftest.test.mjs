@@ -498,7 +498,7 @@ test("dryRun loads the branch at the commit, merges its lang file, runs the suit
   const w = whispers.slice(before);
   assert.equal(w.length, 1, "one whisper");
   assert.deepEqual(w[0].whisper, ["gm1"], "whispered to this GM");
-  assert.match(w[0].content, /Mod X dry run \(0123456\): 1 passed, 0 failed/);
+  assert.match(w[0].content, /Mod X dry run \(0123456\): 1 passed \/ 0 failed \/ 0 not run/);
   const again = await selfTest.runSuite("mod-x");
   assert.equal(again.steps[0]?.name, "installed step", "the installed suite is registered again after the dry run");
 });
@@ -674,4 +674,213 @@ test("a skipped suite run with only stays skipped: no unknown feature failure", 
   const r = await selfTest.runSuite("mod-skip", { only: ["a"] });
   assert.equal(r.skipped, "not ready");
   assert.equal(r.failed, 0, JSON.stringify(r.steps));
+});
+
+/* ---------- Parts, resume, not run, left behind (B85 Part 1) ---------- */
+
+/** Serve a parts file (or none) the way Foundry serves Data files. Returns a restore function. */
+function serveParts(file) {
+  const real = globalThis.fetch;
+  globalThis.fetch = async url => (file && String(url).includes(`${file.moduleId}-parts.json`))
+    ? { ok: true, json: async () => structuredClone(file) } : { ok: false, status: 404 };
+  return () => { globalThis.fetch = real; };
+}
+const lastParts = (id, from = 0) => uploads.slice(from).filter(u => u.name === `${id}-parts.json`).at(-1)?.body;
+const donePart = (over = {}) => ({ passed: 1, failed: 0, notRun: 0, ms: 5, at: "2026-12-03T00:00:00.000Z", ...over });
+const partsFile = (moduleId, parts, over = {}) => ({ moduleId, runId: "old", version: "1.0.0", sha: null, kind: "installed", tag: null, parts, ...over });
+function abSuite(id) {
+  selfTest.register(id, async t => {
+    await t.step("s0", async () => t.ok(true));
+    await t.feature("a", async () => { await t.step("a1", async () => t.ok(true)); });
+    await t.feature("b", async () => { await t.step("b1", async () => t.ok(true)); });
+  });
+}
+
+test("parts saved: the parts file is uploaded after each feature", async () => {
+  abSuite("mod-parts");
+  const up = uploads.length;
+  await selfTest.runSuite("mod-parts");
+  const files = uploads.slice(up).filter(u => u.name === "mod-parts-parts.json");
+  assert.equal(files.length, 2, "after a and after b");
+  assert.ok(files[0].body.parts.a && !files[0].body.parts.b, `first upload has a only: ${JSON.stringify(files[0].body)}`);
+  const last = files.at(-1).body;
+  assert.equal(last.parts.a.passed, 1); assert.equal(last.parts.b.passed, 1);
+  assert.equal(last.parts.a.failed, 0); assert.equal(last.parts.b.failed, 0);
+  assert.equal(last.kind, "installed"); assert.equal(last.version, "1.0.0");
+});
+
+test("resume skips a saved feature that passed", async () => {
+  abSuite("mod-res");
+  const restore = serveParts(partsFile("mod-res", { a: donePart() }));
+  const up = uploads.length;
+  try {
+    const r = await selfTest.runSuite("mod-res", { resume: true });
+    assert.deepEqual(names(r), ["s0", "b1"]);
+    assert.deepEqual(r.resumed, ["a"]);
+    assert.deepEqual(r.features, ["b"]);
+    assert.ok(lastParts("mod-res", up).parts.a && lastParts("mod-res", up).parts.b, "the skipped part stays in the file");
+  } finally { restore(); }
+});
+
+test("resume reruns a failed feature", async () => {
+  abSuite("mod-refail");
+  const restore = serveParts(partsFile("mod-refail", { a: donePart({ passed: 0, failed: 1 }) }));
+  try {
+    const r = await selfTest.runSuite("mod-refail", { resume: true });
+    assert.ok(names(r).includes("a1"), JSON.stringify(names(r)));
+    assert.deepEqual(r.resumed, []);
+  } finally { restore(); }
+});
+
+test("without resume a saved part changes nothing", async () => {
+  abSuite("mod-nores");
+  const restore = serveParts(partsFile("mod-nores", { a: donePart() }));
+  try {
+    const r = await selfTest.runSuite("mod-nores");
+    assert.deepEqual(names(r), ["s0", "a1", "b1"]);
+    assert.deepEqual(r.resumed, []);
+  } finally { restore(); }
+});
+
+test("another sha is not resumed; the same sha is", async () => {
+  fakeBranch({ "module.json": { id: "mod-sha", title: "Mod SHA" } });
+  selfTest.dryRunDeps.importModule = async () => ({ dryRunSetup: () => ({ suite: async t => {
+    await t.feature("a", async () => { await t.step("a1", async () => t.ok(true)); });
+  } }) });
+  const file = sha => partsFile("mod-sha", { a: donePart() }, { kind: "dry-run", sha, tag: sha.slice(0, 7) });
+  let restore = serveParts(file("f".repeat(40)));
+  try {
+    const r = await selfTest.dryRun({ repo: "mod-sha", sha: SHA, resume: true });
+    assert.deepEqual(names(r), ["a1"]); assert.deepEqual(r.resumed, []);
+  } finally { restore(); }
+  restore = serveParts(file(SHA));
+  try {
+    const r = await selfTest.dryRun({ repo: "mod-sha", sha: SHA, resume: true });
+    assert.deepEqual(names(r), []); assert.deepEqual(r.resumed, ["a"]);
+  } finally { restore(); }
+});
+
+test("sweep before resume deletes only documents flagged by another run", async () => {
+  const gone = [];
+  const doc = (id, run) => ({ id, name: id, flags: run ? { "usedtp-logger": { run } } : {}, delete: async () => gone.push(id) });
+  const before = { actors: game.actors, scenes: game.scenes, combats: game.combats, messages: game.messages };
+  Object.assign(game, { actors: [doc("F"), doc("G", "old"), doc("H", "now")], scenes: [], combats: [], messages: [] });
+  try {
+    await selfTest.sweepRuns("now");
+    assert.deepEqual(gone, ["G"]);
+  } finally { Object.assign(game, before); }
+});
+
+test("a resumed run sweeps old run documents before the suite starts", async () => {
+  const gone = [];
+  const before = game.actors;
+  game.actors = [{ id: "L", name: "L", flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push("L") }];
+  let atStart;
+  selfTest.register("mod-sweep", async t => { atStart = [...gone]; await t.step("ok", async () => t.ok(true)); });
+  try {
+    await selfTest.runSuite("mod-sweep");
+    assert.deepEqual(gone, [], "no sweep without resume");
+    await selfTest.runSuite("mod-sweep", { resume: true });
+    assert.deepEqual(atStart, ["L"]);
+  } finally { game.actors = before; }
+});
+
+test("actors made by the runner carry the run flag and keep their own flags", async () => {
+  let made, runId;
+  selfTest.register("mod-flag", async t => { runId = t.runId; made = await t.actor({ name: "X", type: "npc", flags: { other: { a: 1 } } }); });
+  await selfTest.runSuite("mod-flag");
+  assert.ok(runId);
+  assert.equal(made.flags["usedtp-logger"].run, runId);
+  assert.equal(made.flags.other.a, 1);
+});
+
+test("cards made during a run get the run flag before they are saved", async () => {
+  const stamped = [];
+  let runId;
+  selfTest.register("mod-cardflag", async t => {
+    runId = t.runId;
+    Hooks.call("preCreateChatMessage", { author: { id: "gm1" }, speaker: {}, updateSource: d => stamped.push(d) });
+    Hooks.call("preCreateChatMessage", { author: { id: "someone" }, speaker: {}, updateSource: d => stamped.push({ wrong: d }) });
+  });
+  await selfTest.runSuite("mod-cardflag");
+  assert.deepEqual(stamped, [{ "flags.usedtp-logger.run": runId }]);
+});
+
+test("not run: t.notRun ends the step as not run, never as passed", async () => {
+  selfTest.register("mod-nr", async t => {
+    await t.step("s0", async () => t.ok(true));
+    await t.step("layout", async () => { t.notRun("dry run: bar layout"); throw new Error("never reached"); });
+  });
+  const before = whispers.length;
+  const r = await selfTest.runSuite("mod-nr");
+  assert.equal(r.notRun, 1);
+  assert.equal(r.passed, 1, JSON.stringify(r.steps));
+  assert.equal(r.failed, 0, JSON.stringify(r.steps));
+  assert.notEqual(r.steps[1].pass, true);
+  assert.deepEqual(r.notRunSteps, [{ name: "layout", reason: "dry run: bar layout" }]);
+  await selfTest.runPending({ force: true });
+  assert.match(whispers.slice(before).at(-1).content, /1 passed \/ 0 failed \/ 1 not run/);
+});
+
+test("not run is kept in the part, and a resumed part still reports it", async () => {
+  selfTest.register("mod-nrp", async t => {
+    await t.feature("a", async () => { await t.step("layout", async () => t.notRun("installed run only")); });
+  });
+  const up = uploads.length;
+  await selfTest.runSuite("mod-nrp");
+  const saved = lastParts("mod-nrp", up);
+  assert.equal(saved.parts.a.notRun, 1); assert.equal(saved.parts.a.passed, 0);
+  const restore = serveParts({ ...saved, moduleId: "mod-nrp" });
+  try {
+    const r = await selfTest.runSuite("mod-nrp", { resume: true });
+    assert.deepEqual(r.resumed, ["a"]);
+    assert.equal(r.notRun, 1);
+    assert.equal(r.passed, 0);
+    const again = await selfTest.runSuite("mod-nrp", { resume: true, layout: true });
+    assert.deepEqual(again.resumed, [], "asking for layout steps reruns a part that skipped some");
+  } finally { restore(); }
+});
+
+test("left behind: a non-empty afterFeature diff fails a step named after the feature", async () => {
+  const asked = [];
+  selfTest.register("mod-left", async t => {
+    t.afterFeature = async id => { asked.push(id); return id === "a" ? ["effect Prone on fighter"] : []; };
+    await t.feature("a", async () => { await t.step("a1", async () => t.ok(true)); });
+    await t.feature("b", async () => { await t.step("b1", async () => t.ok(true)); });
+  });
+  const up = uploads.length;
+  const r = await selfTest.runSuite("mod-left");
+  assert.deepEqual(asked, ["a", "b"]);
+  assert.deepEqual(names(r), ["a1", "left behind: a", "b1"]);
+  assert.match(r.steps[1].error, /Prone/);
+  assert.equal(r.failed, 1);
+  assert.equal(lastParts("mod-left", up).parts.a.failed, 1, "so a resume runs it again");
+});
+
+test("a feature that throws outside a step is saved as failed", async () => {
+  selfTest.register("mod-throw", async t => { await t.feature("a", async () => { throw new Error("boom"); }); });
+  const up = uploads.length;
+  const r = await selfTest.runSuite("mod-throw");
+  assert.equal(r.failed, 1);
+  assert.equal(lastParts("mod-throw", up).parts.a.failed, 1);
+});
+
+test("dryRun passes layout on; a suite sees it", async () => {
+  fakeBranch({ "module.json": { id: "mod-lay", title: "Mod LAY" } });
+  const seen = [];
+  selfTest.dryRunDeps.importModule = async () => ({ dryRunSetup: () => ({ suite: async t => { seen.push(t.layout); } }) });
+  await selfTest.dryRun({ repo: "mod-lay", sha: SHA });
+  await selfTest.dryRun({ repo: "mod-lay", sha: SHA, layout: true });
+  assert.deepEqual(seen, [false, true]);
+});
+
+test("installed run never resumes", async () => {
+  abSuite("mod-inst");
+  await game.settings.set("usedtp-logger", "selfTestLock", {});
+  const restore = serveParts(partsFile("mod-inst", { a: donePart(), b: donePart() }));
+  try {
+    const r = (await selfTest.runPending({ force: true })).find(x => x.moduleId === "mod-inst");
+    assert.deepEqual(r.features, ["a", "b"]);
+    assert.deepEqual(r.resumed, []);
+  } finally { restore(); }
 });
