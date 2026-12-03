@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0
+- A dry run can be resumed: `dryRun({ repo, sha, resume: true })` skips every feature that already passed for that commit (the installed version for `runSuite`) and first removes the scene, combat, actors and cards a lost run left behind. Anything a person made is never touched. The results list the skipped features under `resumed`. The installed run after an update is always full.
+- A step can say it did not run: `t.notRun("reason")`. It is counted apart, never as passed, and listed with its reason. Summaries read passed / failed / not run.
+- A suite can check that a feature leaves nothing behind: `t.afterFeature = async id => differences`. Anything listed fails the run.
+- `dryRun({ ..., layout: true })` asks a suite to run the steps a dry run normally leaves out.
+
 ## 1.4.0
 - Self-tests can run one feature alone. A suite marks its features with `await t.feature("<id>", async () => { ... })`; `dryRun({ repo, sha, only: ["<id>"] })` runs the setup steps and those features and skips the others. An id the suite does not have fails the run. Result files add `only` and `features`. The installed run after an update is always full.
 
