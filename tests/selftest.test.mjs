@@ -1141,3 +1141,16 @@ test("dryRun passes steps and upTo on to the runner", async () => {
   assert.deepEqual(names(await selfTest.dryRun({ repo: "mod-dst", sha: SHA, only: ["a"], steps: ["a2"] })), ["a2"]);
   assert.deepEqual(names(await selfTest.dryRun({ repo: "mod-dst", sha: SHA, only: ["a"], steps: ["a2"], upTo: true })), ["a1", "a2"]);
 });
+
+test("a resumed steps run still reports the step that was never found", async () => {
+  stepsSuite("mod-nfres", { a: ["a1"] });
+  const up = uploads.length;
+  await selfTest.runSuite("mod-nfres", { only: ["a"], steps: ["a1", "zz"] });
+  const restore = serveParts(lastParts("mod-nfres", up));
+  try {
+    const r = await selfTest.runSuite("mod-nfres", { only: ["a"], steps: ["a1", "zz"], resume: true });
+    assert.deepEqual(r.resumed, ["a@steps"]);
+    assert.deepEqual(r.stepsNotFound, ["zz"]);
+    assert.equal(r.failed, 1, JSON.stringify(r.steps));
+  } finally { restore(); }
+});
