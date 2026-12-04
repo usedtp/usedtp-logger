@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0
+- Single steps can be run again after a fix: `dryRun({ repo, sha, only: ["<feature>"], steps: ["<step name>"] })` runs the setup steps and only those steps. `upTo: true` (or `{ name, upTo: true }` for one entry) runs the feature from its start up to the named step. A name no step has fails the run and is listed under `stepsNotFound`.
+- Such a run keeps its own saved part, so it never counts as the whole feature having passed.
+- Every step in a result file names the feature it ran in.
+
 ## 1.5.0
 - A dry run can be resumed: `dryRun({ repo, sha, resume: true })` skips every feature that already passed for that commit (the installed version for `runSuite`) and first removes the scene, combat, actors and cards a lost run left behind. Anything a person made is never touched. The results list the skipped features under `resumed`. The installed run after an update is always full.
 - A step can say it did not run: `t.notRun("reason")`. It is counted apart, never as passed, and listed with its reason. Summaries read passed / failed / not run.
