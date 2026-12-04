@@ -111,41 +111,59 @@ export class TestContext {
     this.only = null;
     this.features = [];
     this.reached = new Set();
+    /** A rerun of single steps (B96): the asked entries (null: every step), and which names a feature step reached. */
+    this.stepList = null;
+    this.found = new Set();
+    /** upTo entries not reached yet: a feature with one waiting runs every step in order. */
+    this.waiting = [];
+    /** The feature the current step runs in, null for setup. */
+    this.inFeature = null;
   }
 
   /** One feature of a suite. Steps outside any feature are setup and always run. A feature not in `only` is skipped whole. */
   async feature(id, fn) {
     this.reached.add(id);
     if (this.only && !this.only.includes(id)) return;
-    if (this.resumed.includes(id)) return;
+    // A run of single steps keeps its own part: it never counts as the feature passing, and never reads the feature's.
+    const key = this.stepList ? `${id}@steps` : id;
+    if (this.resumed.includes(key)) return;
     const first = !this.features.includes(id);
-    const saved = this.resume && first ? this.saved[id] : null;
-    if (saved && saved.failed === 0 && !(this.layout && saved.notRun)) {
-      this.resumed.push(id);
+    const list = this.stepList ? stepKeys(this.stepList) : null;
+    const saved = this.resume && first ? this.saved[key] : null;
+    if (saved && saved.failed === 0 && !(this.layout && saved.notRun) && (!list || JSON.stringify(saved.steps) === JSON.stringify(list))) {
+      this.resumed.push(key);
       this.resumedNotRun.push(...(saved.notRunSteps ?? []));
+      for (const name of saved.found ?? []) {
+        this.found.add(name);
+        this.reach(id, name);
+      }
       return;
     }
     if (first) this.features.push(id);
     // A part about to run again loses its old pass first: a run lost half way must not leave it behind.
-    if (first && this.parts?.parts?.[id]) { delete this.parts.parts[id]; await this.savePart(); }
+    if (first && this.parts?.parts?.[key]) { delete this.parts.parts[key]; await this.savePart(); }
     const from = this.steps.length;
     const start = Date.now();
     let crashed = true;
+    const outer = this.inFeature;
+    this.inFeature = id;
     try {
       await fn();
       crashed = false;
     } finally {
+      this.inFeature = outer;
       await this.checkLeftBehind(id);
       const mine = this.steps.slice(from);
       if (this.parts) {
         // A feature that skipped the suite proved nothing: it keeps no part. A second block of one id adds to the first.
-        if (this.skipped) delete this.parts.parts[id];
+        if (this.skipped) delete this.parts.parts[key];
         else {
-          const before = first ? null : this.parts.parts[id];
+          const before = first ? null : this.parts.parts[key];
           const notRun = [...(before?.notRunSteps ?? []), ...notRunOf(mine)];
-          this.parts.parts[id] = {
+          this.parts.parts[key] = {
             passed: (before?.passed ?? 0) + passedCount(mine), failed: (before?.failed ?? 0) + failedCount(mine) + (crashed ? 1 : 0),
-            notRun: notRun.length, notRunSteps: notRun, ms: (before?.ms ?? 0) + Date.now() - start, at: new Date().toISOString()
+            notRun: notRun.length, notRunSteps: notRun, ms: (before?.ms ?? 0) + Date.now() - start, at: new Date().toISOString(),
+            ...(list ? { steps: list, found: [...new Set([...(before?.found ?? []), ...mine.map(s => s.name).filter(n => this.asked(id, n))])] } : {})
           };
         }
         await this.savePart();
@@ -160,11 +178,11 @@ export class TestContext {
     try {
       diff = await Promise.race([this.afterFeature(id), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("afterFeature timed out"); })]);
     } catch (err) {
-      this.steps.push({ name, pass: false, error: `afterFeature failed: ${err?.message ?? err}`, stack: err?.stack });
+      this.steps.push({ name, feature: id, pass: false, error: `afterFeature failed: ${err?.message ?? err}`, stack: err?.stack });
       return;
     }
     const list = [].concat(diff ?? []).filter(Boolean);
-    if (list.length) this.steps.push({ name, pass: false, error: list.join("; ") });
+    if (list.length) this.steps.push({ name, feature: id, pass: false, error: list.join("; ") });
   }
 
   async savePart() {
@@ -191,16 +209,43 @@ export class TestContext {
     throw new AssertionError(`timed out waiting for ${message}`);
   }
 
+  /** Is this step of this feature one of the asked ones? */
+  asked(feature, name) {
+    return !!this.stepList?.some(e => e.name === name && (!e.feature || e.feature === feature));
+  }
+
+  /** An asked step was reached: its upTo entry no longer waits. */
+  reach(feature, name) {
+    this.waiting = this.waiting.filter(e => !(e.name === name && (!e.feature || e.feature === feature)));
+  }
+
+  /**
+   * Whether a step runs. Setup always does. In a run of single steps, a feature step runs when it is asked for, or when
+   * an upTo entry for its feature has not been reached yet.
+   */
+  wanted(name) {
+    const feature = this.inFeature;
+    if (!this.stepList || feature === null) return true;
+    if (this.asked(feature, name)) {
+      this.found.add(name);
+      this.reach(feature, name);
+      return true;
+    }
+    return this.waiting.some(e => !e.feature || e.feature === feature);
+  }
+
   /** One named check. A failure is recorded and the suite carries on. */
   async step(name, fn) {
+    if (!this.wanted(name)) return;
     this.current = name;
+    const feature = this.inFeature;
     const start = Date.now();
     try {
       await Promise.race([fn(), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("step timed out"); })]);
-      this.steps.push({ name, pass: true, ms: Date.now() - start });
+      this.steps.push({ name, feature, pass: true, ms: Date.now() - start });
     } catch (err) {
-      if (err instanceof NotRunError) this.steps.push({ name, pass: null, notRun: err.message, ms: Date.now() - start });
-      else this.steps.push({ name, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
+      if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
+      else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
     }
   }
 
@@ -601,21 +646,42 @@ function checkOnly(only) {
 }
 
 /**
+ * `steps` is null (every step) or a list of step names, each alone or { name, upTo: true, feature? }. upTo for the whole
+ * call makes every entry an upTo entry.
+ */
+function checkSteps(steps, only, upTo) {
+  if (steps === undefined || steps === null) return null;
+  if (!only) throw new Error("steps needs only: the features that hold the steps");
+  const list = Array.isArray(steps) ? steps.map(s => (typeof s === "string" ? { name: s } : s)) : [];
+  if (!list.length || list.some(e => typeof e?.name !== "string" || !e.name)) throw new Error("steps must be a non-empty list of step names");
+  return list.map(e => ({ name: e.name, upTo: !!(upTo || e.upTo), feature: e.feature ?? null }));
+}
+
+/** The asked list as kept in a part: two runs resume each other only when it is the same. */
+const stepKeys = list => [...new Set(list.map(e => `${e.name}${e.upTo ? " (upTo)" : ""}`))].sort();
+
+/**
  * Run one suite now. Returns its summary, also saved to Data/usedtp-logs/selftest/.
  * A dry run passes { tag: "<short commit>" }: the file is named by the tag and marked "dry-run".
  * { only: ["<feature>"] } runs the setup steps and those features (t.feature); an id the suite never reaches fails the run.
+ * { only, steps: ["<step name>"] } runs the setup steps and only those steps of those features; { upTo: true } (or
+ * { name, upTo: true } for one entry) runs the feature from its start up to the named step. A name no step has fails.
  * { resume: true } skips a feature that already passed for this commit (dry run) or version, and first removes what a
  * lost run left in the world. { layout: true } asks the suite to run the steps a dry run normally leaves out.
  */
-export async function runSuite(moduleId, { tag, only, resume = false, sha = null, layout = false } = {}) {
+export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false } = {}) {
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
   const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
   const version = await installedVersion(moduleId);
   const wanted = checkOnly(only);
+  const asked = checkSteps(steps, wanted, upTo);
   const t = new TestContext(moduleId, { layout: !!layout });
   t.only = wanted;
+  t.stepList = asked;
+  t.waiting = (asked ?? []).filter(e => e.upTo);
+  const stepsNotFound = [];
   t.resume = !!resume;
   const kind = tag ? "dry-run" : "installed";
   t.parts = await loadParts({ moduleId, runId: t.runId, version, sha: tag ? sha ?? tag : null, kind, tag: tag ?? null });
@@ -639,10 +705,15 @@ export async function runSuite(moduleId, { tag, only, resume = false, sha = null
     if (t.resume) await sweepRuns(t.runId);
     await entry.suite(t);
     for (const id of t.skipped ? [] : wanted ?? []) {
-      if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
+      if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, feature: null, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
+    }
+    for (const name of new Set(t.skipped ? [] : (asked ?? []).map(e => e.name))) {
+      if (t.found.has(name)) continue;
+      stepsNotFound.push(name);
+      t.steps.push({ name: `step not found: ${name}`, feature: null, pass: false, error: `no step of ${wanted.join(", ")} is named "${name}"` });
     }
   } catch (err) {
-    t.steps.push({ name: "suite setup", pass: false, error: err?.message ?? String(err), stack: err?.stack });
+    t.steps.push({ name: "suite setup", feature: null, pass: false, error: err?.message ?? String(err), stack: err?.stack });
   } finally {
     await t.cleanup();
     Hooks.off("createChatMessage", hook);
@@ -658,7 +729,7 @@ export async function runSuite(moduleId, { tag, only, resume = false, sha = null
   const notRunSteps = [...notRunOf(t.steps), ...t.resumedNotRun];
   const summary = {
     moduleId, title: entry.title, version, loadedVersion, kind, tag: tag ?? null, at: new Date().toISOString(),
-    only: wanted, features: t.features, resumed: t.resumed, stepCount: t.steps.length, passed: passedCount(t.steps), failed: failed.length,
+    only: wanted, features: t.features, resumed: t.resumed, stepsNotFound, stepCount: t.steps.length, passed: passedCount(t.steps), failed: failed.length,
     notRun: notRunSteps.length, notRunSteps, skipped: t.skipped,
     steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
   };
@@ -840,16 +911,18 @@ async function whisperDryRun(r) {
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>" })
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", only: ["walls"] })  // one feature
  *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", resume: true })     // skip what passed
+ *   UsedtpLogger.selfTest.dryRun({ repo: "flight-plan", sha: "<full commit>", only: ["walls"], steps: ["<step name>"] })
  * Loads github.com/<owner>/<repo> at that commit (jsDelivr), merges its English lang file, calls dryRunSetup()
  * exported by its scripts/selftest.mjs, runs the suite tagged with the short commit (result file
  * <id>-<sha7>-<time>.json), traces red warnings to the copy that raised them, whispers the result to this GM,
  * then puts back the installed suite and strings. dryRunSetup() returns { suite, title?, runner?, cleanup? }.
  * Hooks a branch registers in dryRunSetup stay until the page reloads.
  */
-export async function dryRun({ repo, sha, owner = "usedtp", only, resume = false, layout = false } = {}) {
+export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = false, resume = false, layout = false } = {}) {
   if (!repo || !/^[\w.-]+$/.test(String(repo))) throw new Error("dryRun needs { repo }: the GitHub repository name");
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error("dryRun needs { sha }: the full 40-character commit");
   const wanted = checkOnly(only);
+  checkSteps(steps, wanted, upTo);
   if (dryRunning || running) {
     ui.notifications?.warn(game.i18n.localize("USEDTPLOG.selfTest.dryRunBusy"));
     return null;
@@ -880,11 +953,11 @@ export async function dryRun({ repo, sha, owner = "usedtp", only, resume = false
     }
     runner.register(moduleId, setup.suite, { title: setup.title ?? title });
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.dryRunStarted", { title, tag }));
-    result = await runner.runSuite(moduleId, { tag, sha, only: wanted, resume: !!resume, layout: !!layout });
+    result = await runner.runSuite(moduleId, { tag, sha, only: wanted, steps, upTo: !!upTo, resume: !!resume, layout: !!layout });
   } catch (err) {
     await getLogger(MODULE_ID).error(`dry run did not start: ${repo}@${tag}`, err, { repo, sha });
     result = {
-      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), only: wanted, features: [], resumed: [], stepCount: 1, passed: 0, failed: 1, notRun: 0, notRunSteps: [], skipped: null,
+      moduleId, title, version: null, kind: "dry-run", tag, at: new Date().toISOString(), only: wanted, features: [], resumed: [], stepsNotFound: [], stepCount: 1, passed: 0, failed: 1, notRun: 0, notRunSteps: [], skipped: null,
       steps: [{ name: "dry run setup", pass: false, error: err?.message ?? String(err) }], redWarnings: []
     };
     try { await saveResult(result); } catch (e) { await getLogger(MODULE_ID).error("dry run result not saved", e, { repo, tag }); }
