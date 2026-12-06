@@ -1101,6 +1101,29 @@ export async function kitSuite(t) {
     t.equal(saved.parts?.["kit-parts"]?.passed, 1, `kit-parts part: ${JSON.stringify(saved.parts)}`);
     t.equal(saved.parts?.["kit-parts"]?.failed, 0, "no failure in it");
   });
+
+  await t.step("Viewer: 60 entries scroll, and both export buttons are there (B29)", async () => {
+    const { LogViewer } = await import("./reports-app.mjs"); // this copy's own class, so a dry run tests the branch
+    const view = new LogViewer();
+    view.entries = Array.from({ length: 60 }, (_, i) => ({ id: `kit-${i}`, t: new Date(1e12 + i * 1000).toISOString(), level: "error", module: "kit", msg: `Kit entry ${i}` }));
+    view.status = {};
+    view.kind = "everything";
+    try {
+      await view.render(true);
+      await t.until(() => view.element?.querySelectorAll(".ul-card").length === 60, "60 cards drawn");
+      const content = view.element.querySelector(".window-content");
+      // asserts: styles/usedtp-logger.css:2 (.usedtp-logger-viewer .window-content overflow-y: auto). Without it Foundry gives overflow hidden here (read live 2026-12-06: scrollHeight 32321, clientHeight 602, overflow hidden), so this fails without the fix.
+      t.equal(getComputedStyle(content).overflowY, "auto", "window content overflow-y");
+      content.scrollTop = 50;
+      t.ok(content.scrollTop > 0, `content scrolled (scrollTop ${content.scrollTop}, scrollHeight ${content.scrollHeight}, clientHeight ${content.clientHeight})`);
+      const labels = Array.from(view.element.querySelectorAll(".ul-bar button"), b => b.textContent.trim());
+      // asserts: scripts/reports-app.mjs:121-122 (button(loc("export")), button(loc("exportText")) in _renderHTML)
+      t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.export")), `Export JSON button; bar has ${labels.join(" | ")}`);
+      t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.exportText")), `Export text button; bar has ${labels.join(" | ")}`);
+    } finally {
+      await view.close();
+    }
+  });
 }
 
 /** Ready hook: run pending suites once modules have registered. */

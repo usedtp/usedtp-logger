@@ -47,6 +47,8 @@
       "showClosed": "Show closed",
       "refresh": "Refresh",
       "export": "Export JSON",
+      "exportText": "Export text",
+      "loading": "Reading the log files...",
       "empty": "Nothing to show.",
       "report": "Report",
       "unclearAuto": "Unclear (auto)",

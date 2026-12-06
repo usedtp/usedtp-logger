@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+- Log viewer: opens at once with a "Reading the log files..." line instead of a blank window. The log files are read 16 at a time instead of one by one (5,082 files took 72 s).
+- Log viewer: the window scrolls; the filter bar stays at the top.
+- Log viewer: new "Export text" button saves the shown entries as a plain text file for pasting.
+
 ## 1.6.0
 - Single steps can be run again after a fix: `dryRun({ repo, sha, only: ["<feature>"], steps: ["<step name>"] })` runs the setup steps and only those steps. `upTo: true` (or `{ name, upTo: true }` for one entry) runs the feature from its start up to the named step. A name no step has fails the run and is listed under `stepsNotFound`.
 - Such a run keeps its own saved part, so it never counts as the whole feature having passed.
