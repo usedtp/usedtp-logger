@@ -1103,9 +1103,8 @@ export async function kitSuite(t) {
   });
 
   await t.step("Viewer: 60 entries scroll, and both export buttons are there (B29)", async () => {
-    const V = globalThis.UsedtpLogger?.LogViewer;
-    t.ok(V, "UsedtpLogger.LogViewer is exposed");
-    const view = new V();
+    const { LogViewer } = await import("./reports-app.mjs"); // this copy's own class, so a dry run tests the branch
+    const view = new LogViewer();
     view.entries = Array.from({ length: 60 }, (_, i) => ({ id: `kit-${i}`, t: new Date(1e12 + i * 1000).toISOString(), level: "error", module: "kit", msg: `Kit entry ${i}` }));
     view.status = {};
     view.kind = "everything";
@@ -1113,9 +1112,12 @@ export async function kitSuite(t) {
       await view.render(true);
       await t.until(() => view.element?.querySelectorAll(".ul-card").length === 60, "60 cards drawn");
       const content = view.element.querySelector(".window-content");
+      // asserts: styles/usedtp-logger.css:2 (.usedtp-logger-viewer .window-content overflow-y: auto)
       t.equal(getComputedStyle(content).overflowY, "auto", "window content overflow-y");
-      t.ok(content.scrollHeight > content.clientHeight, `content taller than the window (${content.scrollHeight} vs ${content.clientHeight})`);
+      content.scrollTop = 50;
+      t.ok(content.scrollTop > 0, `content scrolled (scrollTop ${content.scrollTop}, scrollHeight ${content.scrollHeight}, clientHeight ${content.clientHeight})`);
       const labels = Array.from(view.element.querySelectorAll(".ul-bar button"), b => b.textContent.trim());
+      // asserts: scripts/reports-app.mjs button(loc("export")) and button(loc("exportText")) in _renderHTML
       t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.export")), `Export JSON button; bar has ${labels.join(" | ")}`);
       t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.exportText")), `Export text button; bar has ${labels.join(" | ")}`);
     } finally {

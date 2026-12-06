@@ -15,15 +15,28 @@ test("B29: the viewer's window content scrolls", () => {
   assert.match(rule(".usedtp-logger-viewer .window-content"), /overflow-y:\s*auto/);
 });
 
-test("B29: the viewer has a text export button with its own label, next to Export JSON", () => {
+test("B29: the bar has Export JSON then Export text, and the text file is saved as text/plain", () => {
   assert.ok(lang.USEDTPLOG.viewer.exportText, "lang key viewer.exportText");
-  assert.match(src, /loc\("exportText"\)/);
-  assert.match(src, /exportText\(\)/);
-  assert.match(src, /text\/plain/);
+  const a = src.indexOf('button(loc("export"), () => this.export())');
+  const b = src.indexOf('button(loc("exportText"), () => this.exportText())');
+  assert.ok(a > 0 && b > a, `both buttons, JSON first (${a}, ${b})`);
+  assert.match(src, /saveDataToFile\(entriesToText\([^)]*\)[^;]*"text\/plain"/);
 });
 
-test("B29: the viewer shows a loading line at once instead of a blank window while it reads files", () => {
+test("B29: opening the viewer draws the loading line and does not wait for the files", async () => {
   assert.ok(lang.USEDTPLOG.viewer.loading, "lang key viewer.loading");
-  assert.match(src, /loc\("loading"\)/);
-  assert.doesNotMatch(src, /async _prepareContext\(\) \{\s*if \(!this\.entries\) await this\.load\(\)/, "render must not wait for the load");
+  const node = () => ({ children: [], className: "", textContent: "", append(...c) { this.children.push(...c); }, addEventListener() {} });
+  globalThis.document = { createElement: node, createTextNode: t => ({ textContent: t }) };
+  globalThis.foundry = { applications: { api: { ApplicationV2: class {} } }, utils: {} };
+  globalThis.game = { i18n: { localize: k => k } };
+  const { LogViewer } = await import("../scripts/reports-app.mjs");
+  const view = new LogViewer();
+  view.entries = null;
+  const root = await view._renderHTML();
+  const texts = [];
+  const walk = n => { if (n.textContent) texts.push(n.textContent); (n.children ?? []).forEach(walk); };
+  walk(root);
+  assert.ok(texts.includes("USEDTPLOG.viewer.loading"), `loading line in ${JSON.stringify(texts)}`);
+  const body = src.slice(src.indexOf("_prepareContext()"), src.indexOf("filtered()"));
+  assert.doesNotMatch(body, /await\s+this\.load/, "_prepareContext must not wait for the files");
 });

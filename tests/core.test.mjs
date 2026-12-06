@@ -149,7 +149,7 @@ test("readAll still drops a repeated entry id", async () => {
   assert.equal((await core.readAll()).length, 1);
 });
 
-test("entriesToText gives one readable block per entry, with the status and no JSON braces around the message", () => {
+test("entriesToText gives one readable block per entry, with the status, the message as plain text and the data as JSON", () => {
   const text = core.entriesToText([
     { id: "e1", t: "2026-12-06T10:00:00.000Z", level: "error", module: "mod-a", moduleTitle: "Mod A", user: "Gamemaster", msg: "boom happened", data: { step: 3 }, versions: { module: "1.0.0" } },
     { id: "e2", t: "2026-12-06T09:00:00.000Z", level: "report", category: "unclear", module: "mod-b", msg: "why", comment: "I did not expect this" }
@@ -161,8 +161,12 @@ test("entriesToText gives one readable block per entry, with the status and no J
   assert.match(blocks[0], /boom happened/);
   assert.match(blocks[0], /fixed 1\.0\.1/i);
   assert.match(blocks[0], /"step": 3/);
+  assert.doesNotMatch(blocks[0], /"msg"/, "the message is not a JSON key");
+  assert.match(blocks[0].split("\n")[1], /^boom happened$/, "second line is the message alone");
   assert.match(blocks[1], /REPORT: unclear/i);
   assert.match(blocks[1], /I did not expect this/);
   assert.doesNotMatch(blocks[1], /fixed|wontfix/i);
   assert.equal(core.entriesToText([], {}), "");
+  const wf = core.entriesToText([{ id: "e3", t: "2026-12-06T08:00:00.000Z", level: "error", module: "mod-c", msg: "x" }], { e3: { s: "wontfix" } });
+  assert.match(wf.split("\n")[0], /won't fix/i);
 });
