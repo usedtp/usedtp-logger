@@ -423,32 +423,58 @@ async function readJSON(path) {
   } catch (err) { return null; }
 }
 
-export async function listLogFiles() {
-  const files = [];
-  const root = await browse(LOG_DIR);
-  for (const modDir of root.dirs ?? []) {
-    const mod = await browse(modDir);
-    for (const dayDir of mod.dirs ?? []) {
-      const day = await browse(dayDir);
-      files.push(...(day.files ?? []).filter(f => f.endsWith(".json")));
+export const READ_CONCURRENCY = 16;
+
+/** Run fn over items, at most `limit` at a time. Results keep the order of items. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
     }
-  }
-  return files.sort();
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+export async function listLogFiles() {
+  const root = await browse(LOG_DIR);
+  const perModule = await mapLimit(root.dirs ?? [], READ_CONCURRENCY, async modDir => {
+    const mod = await browse(modDir);
+    const perDay = await mapLimit(mod.dirs ?? [], READ_CONCURRENCY, dayDir => browse(dayDir));
+    return perDay.flatMap(day => (day.files ?? []).filter(f => f.endsWith(".json")));
+  });
+  return perModule.flat().sort();
 }
 
 export async function readAll() {
+  const paths = await listLogFiles();
+  const lists = await mapLimit(paths, READ_CONCURRENCY, path => readJSON(path));
   const out = [];
   const ids = new Set();
-  for (const path of await listLogFiles()) {
-    const list = await readJSON(path);
-    if (!Array.isArray(list)) continue;
+  lists.forEach((list, i) => {
+    if (!Array.isArray(list)) return;
     for (const e of list) {
       if (e?.id && ids.has(e.id)) continue;
       if (e?.id) ids.add(e.id);
-      out.push({ ...e, _file: path });
+      out.push({ ...e, _file: paths[i] });
     }
-  }
+  });
   return out;
+}
+
+/** Plain text for pasting: one block per entry, blank line between. */
+export function entriesToText(entries, status = {}) {
+  return entries.map(e => {
+    const tag = e.level === "report" ? `REPORT: ${e.category}` : e.category === "unclear-auto" ? "UNCLEAR (AUTO)" : String(e.level).toUpperCase();
+    const st = status[e.id];
+    const lines = [`${tag}  ${e.t}  ${e.moduleTitle ?? e.module}  ${e.user ?? "?"}${st ? `  [${st.s === "fixed" ? `fixed${st.v ? ` ${st.v}` : ""}` : "won't fix"}]` : ""}`, String(e.msg ?? "")];
+    if (e.comment) lines.push(`Comment: ${e.comment}`);
+    if (e.data !== undefined || e.versions || e.scene) lines.push(JSON.stringify({ data: e.data, versions: e.versions, scene: e.scene }, null, 2));
+    return lines.join("\n");
+  }).join("\n\n");
 }
 
 export async function readStatus() {

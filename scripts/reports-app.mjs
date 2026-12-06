@@ -1,4 +1,4 @@
-import { MODULE_ID, readAll, readStatus, setStatus, flush } from "./core.mjs";
+import { MODULE_ID, readAll, readStatus, setStatus, flush, entriesToText } from "./core.mjs";
 
 /** GM window: every logged warning, error and report from all usedtp modules. */
 const { ApplicationV2 } = foundry.applications.api;
@@ -59,8 +59,20 @@ export class LogViewer extends ApplicationV2 {
     }
   }
 
+  loading = false;
+  closedByUser = false;
+
+  _onClose(options) {
+    this.closedByUser = true;
+    return super._onClose?.(options);
+  }
+
+  /** The window draws at once with a loading line; the files are read after that and it draws again. */
   async _prepareContext() {
-    if (!this.entries) await this.load();
+    if (!this.entries && !this.loading) {
+      this.loading = true;
+      this.load().then(() => { this.loading = false; if (!this.closedByUser) this.render(); });
+    }
     return {};
   }
 
@@ -106,10 +118,15 @@ export class LogViewer extends ApplicationV2 {
 
     bar.append(modSel, kindSel, closed,
       button(loc("refresh"), async () => { this.entries = null; await this.render(); }),
-      button(loc("export"), () => this.export()));
+      button(loc("export"), () => this.export()),
+      button(loc("exportText"), () => this.exportText()));
     root.append(bar);
 
     if (this.error) root.append(el("p", "ul-error", this.error));
+    if (!this.entries) {
+      root.append(el("p", "ul-empty", loc("loading")));
+      return root;
+    }
     const list = this.filtered();
     if (!list.length) root.append(el("p", "ul-empty", loc("empty")));
     for (const e of list.slice(0, 300)) root.append(this.card(e));
@@ -160,6 +177,11 @@ export class LogViewer extends ApplicationV2 {
     const list = this.filtered();
     const name = `usedtp-logs-${this.module}-${new Date().toISOString().slice(0, 10)}.json`;
     foundry.utils.saveDataToFile(JSON.stringify(list, null, 2), "application/json", name);
+  }
+
+  exportText() {
+    const name = `usedtp-logs-${this.module}-${new Date().toISOString().slice(0, 10)}.txt`;
+    foundry.utils.saveDataToFile(entriesToText(this.filtered(), this.status), "text/plain", name);
   }
 
   _replaceHTML(result, content) {

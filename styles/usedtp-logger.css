@@ -1,3 +1,5 @@
+/* B29: the window content scrolls; the bar stays at the top. */
+.usedtp-logger-viewer .window-content { overflow-y: auto; }
 .usedtp-logger-viewer .ul-viewer { display: flex; flex-direction: column; gap: 6px; }
 .usedtp-logger-viewer .ul-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; position: sticky; top: 0; background: var(--color-bg, inherit); padding-bottom: 4px; }
 .usedtp-logger-viewer .ul-card { border: 1px solid var(--color-border, #888); border-left-width: 5px; border-radius: 4px; padding: 6px 8px; }
