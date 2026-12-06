@@ -1112,12 +1112,12 @@ export async function kitSuite(t) {
       await view.render(true);
       await t.until(() => view.element?.querySelectorAll(".ul-card").length === 60, "60 cards drawn");
       const content = view.element.querySelector(".window-content");
-      // asserts: styles/usedtp-logger.css:2 (.usedtp-logger-viewer .window-content overflow-y: auto)
+      // asserts: styles/usedtp-logger.css:2 (.usedtp-logger-viewer .window-content overflow-y: auto). Without it Foundry gives overflow hidden here (read live 2026-12-06: scrollHeight 32321, clientHeight 602, overflow hidden), so this fails without the fix.
       t.equal(getComputedStyle(content).overflowY, "auto", "window content overflow-y");
       content.scrollTop = 50;
       t.ok(content.scrollTop > 0, `content scrolled (scrollTop ${content.scrollTop}, scrollHeight ${content.scrollHeight}, clientHeight ${content.clientHeight})`);
       const labels = Array.from(view.element.querySelectorAll(".ul-bar button"), b => b.textContent.trim());
-      // asserts: scripts/reports-app.mjs button(loc("export")) and button(loc("exportText")) in _renderHTML
+      // asserts: scripts/reports-app.mjs:121-122 (button(loc("export")), button(loc("exportText")) in _renderHTML)
       t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.export")), `Export JSON button; bar has ${labels.join(" | ")}`);
       t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.exportText")), `Export text button; bar has ${labels.join(" | ")}`);
     } finally {
