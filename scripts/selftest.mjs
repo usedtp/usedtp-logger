@@ -1101,6 +1101,27 @@ export async function kitSuite(t) {
     t.equal(saved.parts?.["kit-parts"]?.passed, 1, `kit-parts part: ${JSON.stringify(saved.parts)}`);
     t.equal(saved.parts?.["kit-parts"]?.failed, 0, "no failure in it");
   });
+
+  await t.step("Viewer: 60 entries scroll, and both export buttons are there (B29)", async () => {
+    const V = globalThis.UsedtpLogger?.LogViewer;
+    t.ok(V, "UsedtpLogger.LogViewer is exposed");
+    const view = new V();
+    view.entries = Array.from({ length: 60 }, (_, i) => ({ id: `kit-${i}`, t: new Date(1e12 + i * 1000).toISOString(), level: "error", module: "kit", msg: `Kit entry ${i}` }));
+    view.status = {};
+    view.kind = "everything";
+    try {
+      await view.render(true);
+      await t.until(() => view.element?.querySelectorAll(".ul-card").length === 60, "60 cards drawn");
+      const content = view.element.querySelector(".window-content");
+      t.equal(getComputedStyle(content).overflowY, "auto", "window content overflow-y");
+      t.ok(content.scrollHeight > content.clientHeight, `content taller than the window (${content.scrollHeight} vs ${content.clientHeight})`);
+      const labels = Array.from(view.element.querySelectorAll(".ul-bar button"), b => b.textContent.trim());
+      t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.export")), `Export JSON button; bar has ${labels.join(" | ")}`);
+      t.ok(labels.includes(game.i18n.localize("USEDTPLOG.viewer.exportText")), `Export text button; bar has ${labels.join(" | ")}`);
+    } finally {
+      await view.close();
+    }
+  });
 }
 
 /** Ready hook: run pending suites once modules have registered. */

@@ -97,3 +97,72 @@ test("guard reports the real outcome and still returns at once", async () => {
   assert.deepEqual(notes, ["USEDTPLOG.failed_logged"]);
   assert.equal(uploads.length, 1);
 });
+
+/* ---------- B29: reading many log files, text export ---------- */
+
+function fakeLogFolder(days, perDay) {
+  const tree = new Map([["usedtp-logs", { dirs: ["usedtp-logs/mod-a"], files: [] }]]);
+  const dayDirs = [];
+  for (let d = 0; d < days; d++) dayDirs.push(`usedtp-logs/mod-a/2026-12-${String(d + 1).padStart(2, "0")}`);
+  tree.set("usedtp-logs/mod-a", { dirs: dayDirs, files: [] });
+  const bodies = new Map();
+  for (const dir of dayDirs) {
+    const files = [];
+    for (let i = 0; i < perDay; i++) {
+      const path = `${dir}/00000${i}.json`;
+      files.push(path);
+      bodies.set(path, [{ id: `${path}#1`, t: `${dir}T00:00:0${i}Z`, level: "error", module: "mod-a", msg: `m ${path}` }]);
+    }
+    tree.set(dir, { dirs: [], files });
+  }
+  return { tree, bodies };
+}
+
+test("readAll reads log files several at a time, never more than the limit, and keeps every entry in file order", async () => {
+  setup({ meId: "gmA", gms: ["gmA"] });
+  const { tree, bodies } = fakeLogFolder(4, 10);
+  foundry.applications.apps.FilePicker.implementation.browse = async (src, path) => tree.get(path) ?? { dirs: [], files: [] };
+  foundry.utils.getRoute = p => p;
+  let inFlight = 0, peak = 0;
+  globalThis.fetch = async url => {
+    const path = url.split("?")[0];
+    inFlight++; peak = Math.max(peak, inFlight);
+    await new Promise(r => setTimeout(r, 5));
+    inFlight--;
+    return { ok: true, json: async () => bodies.get(path) };
+  };
+  const all = await core.readAll();
+  assert.equal(all.length, 40, "every entry of every file");
+  assert.ok(peak > 1, `files were read one after another (peak ${peak})`);
+  assert.ok(peak <= core.READ_CONCURRENCY, `peak ${peak} is over the limit ${core.READ_CONCURRENCY}`);
+  assert.deepEqual(all.map(e => e._file), [...bodies.keys()].sort(), "same order as the sorted file list");
+});
+
+test("readAll still drops a repeated entry id", async () => {
+  setup({ meId: "gmA", gms: ["gmA"] });
+  const { tree, bodies } = fakeLogFolder(1, 2);
+  const [a, b] = [...bodies.keys()];
+  bodies.set(b, [{ ...bodies.get(a)[0] }]);
+  foundry.applications.apps.FilePicker.implementation.browse = async (src, path) => tree.get(path) ?? { dirs: [], files: [] };
+  foundry.utils.getRoute = p => p;
+  globalThis.fetch = async url => ({ ok: true, json: async () => bodies.get(url.split("?")[0]) });
+  assert.equal((await core.readAll()).length, 1);
+});
+
+test("entriesToText gives one readable block per entry, with the status and no JSON braces around the message", () => {
+  const text = core.entriesToText([
+    { id: "e1", t: "2026-12-06T10:00:00.000Z", level: "error", module: "mod-a", moduleTitle: "Mod A", user: "Gamemaster", msg: "boom happened", data: { step: 3 }, versions: { module: "1.0.0" } },
+    { id: "e2", t: "2026-12-06T09:00:00.000Z", level: "report", category: "unclear", module: "mod-b", msg: "why", comment: "I did not expect this" }
+  ], { e1: { s: "fixed", v: "1.0.1" } });
+  const blocks = text.trim().split(/\n\s*\n/);
+  assert.equal(blocks.length, 2, `two blocks:\n${text}`);
+  assert.match(blocks[0], /ERROR/);
+  assert.match(blocks[0], /Mod A/);
+  assert.match(blocks[0], /boom happened/);
+  assert.match(blocks[0], /fixed 1\.0\.1/i);
+  assert.match(blocks[0], /"step": 3/);
+  assert.match(blocks[1], /REPORT: unclear/i);
+  assert.match(blocks[1], /I did not expect this/);
+  assert.doesNotMatch(blocks[1], /fixed|wontfix/i);
+  assert.equal(core.entriesToText([], {}), "");
+});
