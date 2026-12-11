@@ -20,7 +20,13 @@ Short facts that save the next session from rediscovering them. One line each: w
 ## Releases
 - This session type cannot edit GitHub releases (PATCH make_latest returns 403), so "point latest back" must be done by Mick on github.com. Without that, any old version installs in Foundry from its own manifest: `https://github.com/usedtp/<repo>/releases/download/<version>/module.json`; its download field points at that version's zip. (2026-12-11, 1.7.0 zip downloaded and checked)
 
-## Test kit (test-support/foundry-mock.mjs, import "usedtp-logger/test-kit")
+## Test kit (import "usedtp-logger/test-kit", entry test-support/kit.mjs)
+- Kit v2 is `installWorld()` (test-support/world.mjs): Foundry-like documents with hooks, permissions, uuids, Roll, canvas tokens, UsedtpLogger.forModule and the real GM helper, `settle()`, `fakeTimers(t)`. `installFoundry()` (v1) still works unchanged except the id fix. All 8 module suites passed on the v2 branch with their current tests (Dec 11). (2026-12-11)
+- v1 bug: `env.doc({ id: undefined })` gave every doc the id `undefined` because the data copy was spread after the id. Fixed by spreading first. Source: light-cantrip LEARNINGS. (2026-12-11, failed until fixed)
+- Kit Roll: d6 average rounded up is 4, not `ceil(6/2)` = 3. The kit's own test caught it. (2026-12-11, failed until fixed)
+- `foundry.utils.mergeObject` must accept a class instance as `original` (documents merge into themselves); `other` must be plain. (2026-12-11)
+- installWorld's `Hooks.callAll` catches a handler's error like Foundry and keeps going; `env.settle()` rethrows the first one. A test that expects a handler to fail must `await assert.rejects(env.settle())`. (2026-12-11)
+- In installWorld the logger stub's guard logs "<label> failed" and notifies, as the real Logger; v1 keeps the bare label and no notice so old tests stay green. (2026-12-11)
 - In Foundry, `ui.notifications.info/warn/error` call `this.notify`. The self-test wraps `notify` to catch red warnings, so a mock whose warn does not call notify hides them. The kit routes them through notify. (2026-12-11, two selftest tests failed until fixed)
 - The kit's `i18n.format` returns the key only, like the old mocks, so tests compare plain keys. (2026-12-11)
 

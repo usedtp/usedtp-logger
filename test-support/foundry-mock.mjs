@@ -5,24 +5,14 @@
 // installFoundry() replaces the Foundry globals (game, ui, foundry, Hooks, CONST, CONFIG, localStorage)
 // with a clean world and returns handles to what the code under test did.
 
+import { getProperty, setProperty } from "./utils.mjs";
+
 export const OWNERSHIP = { INHERIT: -1, NONE: 0, LIMITED: 1, OBSERVER: 2, OWNER: 3 };
 
 const HTML = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" };
 /** Same output as foundry.utils.escapeHTML. */
 export function escapeHTML(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => HTML[c]);
-}
-
-function getProperty(obj, path) {
-  return path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
-}
-
-function setProperty(obj, path, value) {
-  const keys = path.split(".");
-  const last = keys.pop();
-  let o = obj;
-  for (const k of keys) o = (o[k] ??= {});
-  o[last] = value;
 }
 
 const level = l => (typeof l === "string" ? OWNERSHIP[l] : l);
@@ -36,6 +26,9 @@ const level = l => (typeof l === "string" ? OWNERSHIP[l] : l);
  * @param {(id: string) => object} [o.moduleFallback] answers game.modules.get for ids not in o.modules
  * @param {boolean} [o.logger] install the usedtp Logger stub (default true)
  */
+/** Every value the real Logger's report() can answer. Only the first three mean the report was saved. */
+export const REPORT_OUTCOMES = ["logged", "sent", "queued", "rejected"];
+
 export function installFoundry(o = {}) {
   const env = { uploads: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [] };
   const userList = (o.users ?? [{ id: "gm1", name: "GM", isGM: true }, { id: "p1", name: "Player", isGM: false }])
@@ -53,24 +46,60 @@ export function installFoundry(o = {}) {
   let hookId = 0;
   const ls = new Map();
 
-  const loggerFor = module => {
-    const rec = lvl => (msg, err, data) => { env.logged.push({ module, level: lvl, msg, err, data }); return "logged"; };
-    return {
+  // Same methods as the real Logger (core.mjs). report() answers env.reportOutcome: set it with env.setReportOutcome.
+  env.reportOutcome = "logged";
+  env.setReportOutcome = outcome => {
+    if (!REPORT_OUTCOMES.includes(outcome)) throw new Error(`report outcome must be one of ${REPORT_OUTCOMES.join(", ")}`);
+    env.reportOutcome = outcome;
+  };
+  const loggers = new Map();
+  const loggerFor = (module, { title } = {}) => {
+    if (loggers.has(module)) return loggers.get(module);
+    const recent = [];
+    const rec = lvl => (msg, err, data) => {
+      recent.push({ t: new Date().toISOString(), level: lvl, msg: String(msg ?? "") });
+      env.logged.push({ module, level: lvl, msg, err, data });
+      return Promise.resolve("logged");
+    };
+    const seen = new Set();
+    const log = {
+      moduleId: module, title: title ?? module,
       debug: rec("debug"), info: rec("info"), warn: rec("warn"), error: rec("error"),
-      async guard(label, fn) { try { return await fn(); } catch (err) { env.logged.push({ module, level: "error", msg: label, err }); return undefined; } },
-      async report(category, data) { env.logged.push({ module, level: "report", msg: category, data }); return "logged"; },
+      unclear(key, msg, data) {
+        if (seen.has(key)) return Promise.resolve(null);
+        seen.add(key);
+        env.logged.push({ module, level: "warn", msg, data, key, category: "unclear-auto" });
+        return Promise.resolve("logged");
+      },
+      trace: () => recent.map(r => ({ ...r })),
+      // Options as the real guard: { data, fallback, notify = true, rethrow = false }.
+      async guard(label, fn, options) {
+        const o = options && ["data", "fallback", "notify", "rethrow"].some(k => k in options) ? options : { data: options };
+        try { return await fn(); } catch (err) {
+          // v1 logs the bare label and shows no notice; the real Logger (and installWorld) log "<label> failed" and notify.
+          env.logged.push({ module, level: "error", msg: env.realGuard ? `${label} failed` : label, err, data: o.data });
+          if (env.realGuard && o.notify !== false) globalThis.ui?.notifications?.error(`${title ?? module}: ${label} failed`);
+          if (o.rethrow) throw err;
+          return o.fallback;
+        }
+      },
+      async report(category, data) { env.logged.push({ module, level: "report", msg: category, data }); return env.reportOutcome; },
       openReport(category, context) { env.logged.push({ module, level: "report", msg: category, data: context }); }
     };
+    loggers.set(module, log);
+    return log;
   };
+  env.loggerFor = loggerFor;
   const modules = new Map(Object.entries(o.modules ?? {}));
   if (o.logger !== false && !modules.has("usedtp-logger")) {
-    modules.set("usedtp-logger", { id: "usedtp-logger", active: true, version: "test", title: "usedtp Logger", api: { register: loggerFor, get: loggerFor } });
+    modules.set("usedtp-logger", { id: "usedtp-logger", active: true, version: "test", title: "usedtp Logger", api: { register: loggerFor, get: loggerFor, forModule: loggerFor } });
   }
 
   /** A document whose ownership and permission checks follow game.user. */
   env.doc = (data = {}, { ownership = { default: OWNERSHIP.NONE }, author = null } = {}) => {
+    // id goes after the copy: data with id: undefined must still get a fresh id (two docs never share one).
     const d = {
-      id: data.id ?? randomID(), ...structuredClone(data), ownership: { ...ownership }, author, deleted: false,
+      ...structuredClone(data), id: data.id ?? randomID(), ownership: { ...ownership }, author, deleted: false,
       getUserLevel(user) {
         if (user?.isGM) return OWNERSHIP.OWNER;
         return this.ownership[user?.id] ?? this.ownership.default ?? OWNERSHIP.NONE;
