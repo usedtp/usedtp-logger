@@ -76,3 +76,14 @@ usedtp Logger runs its own suite on these helpers after each update.
 
 ## Tests
 `npm test` runs Node tests with a mocked Foundry.
+
+## Test kit for other usedtp modules
+
+Node tests in other usedtp repos can use this repo's Foundry mock instead of copying one. It is not shipped in module.zip.
+
+1. In the module's package.json: `"devDependencies": { "usedtp-logger": "github:usedtp/usedtp-logger#<commit sha>" }`, then `npm install`.
+2. In a test: `import { installFoundry, escapeHTML, OWNERSHIP } from "usedtp-logger/test-kit";`
+3. `const env = installFoundry({ users, me, settings, modules })` sets `game`, `ui`, `foundry`, `Hooks`, `CONST`, `CONFIG` and `localStorage`. `env` records uploads, notifications, socket emits, logger calls, document updates and deletes. `env.setUser(id)` switches user, `env.doc(data, { ownership })` makes a document with real permission checks, `env.deliver(channel, data, userId)` hands a socket payload to listeners with its sender.
+4. Failures-only output: `node --test --test-reporter=usedtp-logger/test-reporter tests/*.test.mjs`.
+
+The shared PR check (`.github/workflows/check.yml`) runs `npm install` when package.json lists dependencies.

@@ -1,46 +1,22 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 
-// Mocked Foundry, enough for the self-test runner and the logger it reports to.
-const uploads = []; const whispers = []; const notes = []; const deleted = [];
-const store = new Map([["usedtp-logger.consoleLevel", "error"], ["usedtp-logger.persistInfo", true], ["usedtp-logger.persistDebug", false]]);
-const hooks = new Map(); let hookId = 0;
-const gm = { id: "gm1", isGM: true, isActiveGM: true, active: true, name: "GM" };
-globalThis.game = {
-  ready: true, version: "14.370", system: { id: "dnd5e", version: "6.0.6" },
-  user: gm,
-  users: { get: id => (id === "gm1" ? gm : null), filter: fn => [gm].filter(fn), activeGM: gm },
-  modules: { get: id => ({ version: id === "mod-a" ? "2.0.0" : "1.0.0", title: id }) },
-  settings: {
-    settings: new Map(),
-    get: (m, k) => store.get(`${m}.${k}`),
-    set: async (m, k, v) => { store.set(`${m}.${k}`, structuredClone(v)); return v; },
-    register: (m, k, o) => { if (!store.has(`${m}.${k}`)) store.set(`${m}.${k}`, o.default); }
-  },
-  socket: { emit() {} },
-  i18n: { format: k => k, localize: k => k },
-  scenes: { viewed: null },
-  messages: { get: id => ({ delete: async () => deleted.push(`msg:${id}`) }) },
-  folders: { find: () => null }
-};
-globalThis.ui = { notifications: {
-  notify(m, type) { notes.push(m); return { message: m, type }; },
-  error(m) { return this.notify(m, "error"); }, info(m) { return this.notify(m, "info"); }, warn(m) { return this.notify(m, "warning"); }
-} };
-let n = 0;
-globalThis.foundry = {
-  utils: { randomID: () => `id${n++}`, deepClone: v => structuredClone(v) },
-  applications: { apps: { FilePicker: { implementation: {
-    browse: async () => ({ files: [], dirs: [] }), createDirectory: async () => ({}),
-    upload: async (src, dir, file) => { uploads.push({ dir, name: file.name, body: JSON.parse(await file.text()) }); return {}; }
-  } } } }
-};
-globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-globalThis.Hooks = {
-  on: (name, fn) => { const id = ++hookId; hooks.set(id, { name, fn }); return id; },
-  off: (name, id) => hooks.delete(id),
-  call: (name, ...a) => { for (const h of hooks.values()) if (h.name === name) h.fn(...a); }
-};
+import { installFoundry } from "../test-support/foundry-mock.mjs";
+
+// Shared Foundry mock (test-support/foundry-mock.mjs) plus what the self-test runner needs.
+const env = installFoundry({
+  users: [{ id: "gm1", name: "GM", isGM: true, isActiveGM: true }],
+  settings: { "usedtp-logger.consoleLevel": "error", "usedtp-logger.persistInfo": true, "usedtp-logger.persistDebug": false },
+  moduleFallback: id => ({ version: id === "mod-a" ? "2.0.0" : "1.0.0", title: id }),
+  logger: false
+});
+const { uploads, store } = env;
+const whispers = []; const deleted = [];
+const notes = { get length() { return env.notes.length; }, slice: i => env.notes.slice(i).map(n => n.message) };
+const gm = game.user;
+game.settings.settings = new Map();
+game.messages = { get: id => ({ delete: async () => deleted.push(`msg:${id}`) }) };
+localStorage.getItem = () => null; localStorage.setItem = () => {};
 globalThis.Folder = { create: async d => ({ id: "folder1", ...d, delete: async () => {} }) };
 let actorCount = 0;
 globalThis.Actor = { create: async d => ({ id: `actor${++actorCount}`, ...d, delete: async () => {} }) };

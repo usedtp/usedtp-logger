@@ -1,38 +1,20 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
-// Mocked Foundry globals. core.mjs reads them only when called.
-let sent, uploads, notes, me, users;
+import { installFoundry } from "../test-support/foundry-mock.mjs";
+
+// Shared Foundry mock (test-support/foundry-mock.mjs). core.mjs reads the globals only when called.
+let env, uploads;
+const sent = { filter: fn => env.emitted.map(e => e.data).filter(fn), some: fn => env.emitted.map(e => e.data).some(fn) };
+const notes = { get list() { return env.notes.map(n => n.message); } };
 function setup({ meId, gms = [], players = [] }) {
-  sent = []; uploads = []; notes = [];
-  users = new Map();
-  for (const id of gms) users.set(id, { id, isGM: true, active: true, name: id });
-  for (const id of players) users.set(id, { id, isGM: false, active: true, name: id });
-  me = users.get(meId);
-  globalThis.game = {
-    ready: true,
-    version: "14.370",
-    system: { id: "dnd5e", version: "6.0.6" },
-    user: me,
-    users: { get: id => users.get(id) },
-    modules: { get: () => ({ version: "test", title: "Test" }) },
-    settings: { get: (m, k) => ({ consoleLevel: "error", persistInfo: true, persistDebug: false })[k] },
-    socket: { emit: (ch, data) => sent.push(data) },
-    i18n: { format: (k) => k, localize: k => k },
-    scenes: { viewed: null }
-  };
-  globalThis.ui = { notifications: { error: m => notes.push(m), info: m => notes.push(m), warn: m => notes.push(m) } };
-  let n = 0;
-  globalThis.foundry = {
-    utils: { randomID: () => `id${n++}` },
-    applications: { apps: { FilePicker: { implementation: {
-      browse: async () => ({ files: [], dirs: [] }),
-      createDirectory: async () => ({}),
-      upload: async (src, dir, file) => { uploads.push({ dir, name: file.name, body: JSON.parse(await file.text()) }); return {}; }
-    } } } }
-  };
-  const store = new Map();
-  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) };
+  env = installFoundry({
+    users: [...gms.map(id => ({ id, isGM: true })), ...players.map(id => ({ id, isGM: false }))],
+    me: meId,
+    settings: { "usedtp-logger.consoleLevel": "error", "usedtp-logger.persistInfo": true, "usedtp-logger.persistDebug": false },
+    logger: false
+  });
+  uploads = env.uploads;
 }
 
 const core = await import("../scripts/core.mjs");
@@ -94,7 +76,7 @@ test("guard reports the real outcome and still returns at once", async () => {
   const r = await log.guard("act", () => { throw new Error("bad"); });
   assert.equal(r, undefined);
   await new Promise(res => setTimeout(res, 10));
-  assert.deepEqual(notes, ["USEDTPLOG.failed_logged"]);
+  assert.deepEqual(notes.list, ["USEDTPLOG.failed_logged"]);
   assert.equal(uploads.length, 1);
 });
 

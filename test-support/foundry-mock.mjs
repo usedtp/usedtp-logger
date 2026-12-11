@@ -1,0 +1,163 @@
+// Shared Foundry v14 mock for Node tests of usedtp modules. Not shipped in module.zip.
+// Use from another repo: devDependency "usedtp-logger": "github:usedtp/usedtp-logger#<commit sha>",
+// then: import { installFoundry } from "usedtp-logger/test-kit";
+//
+// installFoundry() replaces the Foundry globals (game, ui, foundry, Hooks, CONST, CONFIG, localStorage)
+// with a clean world and returns handles to what the code under test did.
+
+export const OWNERSHIP = { INHERIT: -1, NONE: 0, LIMITED: 1, OBSERVER: 2, OWNER: 3 };
+
+const HTML = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;" };
+/** Same output as foundry.utils.escapeHTML. */
+export function escapeHTML(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => HTML[c]);
+}
+
+function getProperty(obj, path) {
+  return path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+}
+
+function setProperty(obj, path, value) {
+  const keys = path.split(".");
+  const last = keys.pop();
+  let o = obj;
+  for (const k of keys) o = (o[k] ??= {});
+  o[last] = value;
+}
+
+const level = l => (typeof l === "string" ? OWNERSHIP[l] : l);
+
+/**
+ * @param {object} [o]
+ * @param {Array<{id,name?,isGM?,active?}>} [o.users] default: gm1 (GM) and p1 (Player)
+ * @param {string} [o.me] id of game.user, default the first user
+ * @param {Record<string, any>} [o.settings] preset values, keyed "module.key"
+ * @param {Record<string, object>} [o.modules] extra module entries for game.modules.get
+ * @param {(id: string) => object} [o.moduleFallback] answers game.modules.get for ids not in o.modules
+ * @param {boolean} [o.logger] install the usedtp Logger stub (default true)
+ */
+export function installFoundry(o = {}) {
+  const env = { uploads: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [] };
+  const userList = (o.users ?? [{ id: "gm1", name: "GM", isGM: true }, { id: "p1", name: "Player", isGM: false }])
+    .map(u => ({ active: true, isGM: false, name: u.id, ...u }));
+  const users = new Map(userList.map(u => [u.id, u]));
+  for (const u of userList) u.query = (name, data) => env.query(name, data, u.id);
+
+  let id = 0;
+  const randomID = () => `id${(id++).toString().padStart(4, "0")}`;
+
+  const store = new Map(Object.entries(o.settings ?? {}));
+  const socketListeners = new Map();
+  const hooks = new Map();
+  let hookId = 0;
+  const ls = new Map();
+
+  const loggerFor = module => {
+    const rec = lvl => (msg, err, data) => { env.logged.push({ module, level: lvl, msg, err, data }); return "logged"; };
+    return {
+      debug: rec("debug"), info: rec("info"), warn: rec("warn"), error: rec("error"),
+      async guard(label, fn) { try { return await fn(); } catch (err) { env.logged.push({ module, level: "error", msg: label, err }); return undefined; } },
+      async report(category, data) { env.logged.push({ module, level: "report", msg: category, data }); return "logged"; },
+      openReport(category, context) { env.logged.push({ module, level: "report", msg: category, data: context }); }
+    };
+  };
+  const modules = new Map(Object.entries(o.modules ?? {}));
+  if (o.logger !== false && !modules.has("usedtp-logger")) {
+    modules.set("usedtp-logger", { id: "usedtp-logger", active: true, version: "test", title: "usedtp Logger", api: { register: loggerFor, get: loggerFor } });
+  }
+
+  /** A document whose ownership and permission checks follow game.user. */
+  env.doc = (data = {}, { ownership = { default: OWNERSHIP.NONE }, author = null } = {}) => {
+    const d = {
+      id: data.id ?? randomID(), ...structuredClone(data), ownership: { ...ownership }, author, deleted: false,
+      getUserLevel(user) {
+        if (user?.isGM) return OWNERSHIP.OWNER;
+        return this.ownership[user?.id] ?? this.ownership.default ?? OWNERSHIP.NONE;
+      },
+      testUserPermission(user, l, { exact = false } = {}) {
+        const have = this.getUserLevel(user);
+        return exact ? have === level(l) : have >= level(l);
+      },
+      get isOwner() { return this.testUserPermission(globalThis.game.user, "OWNER"); },
+      canUserModify(user) { return this.testUserPermission(user, "OWNER"); },
+      getFlag(scope, key) { return getProperty(this.flags ?? {}, `${scope}.${key}`); },
+      async setFlag(scope, key, v) { return this.update({ [`flags.${scope}.${key}`]: v }); },
+      async update(changes) {
+        env.updates.push({ id: this.id, changes: structuredClone(changes) });
+        for (const [k, v] of Object.entries(changes)) setProperty(this, k, v);
+        return this;
+      },
+      async delete() { this.deleted = true; env.deleted.push(this.id); return this; }
+    };
+    return d;
+  };
+
+  /** Hand a socket payload to listeners as if userId sent it. */
+  env.deliver = (channel, data, userId) => {
+    for (const fn of socketListeners.get(channel) ?? []) fn(structuredClone(data), userId);
+  };
+  /** Run a CONFIG.queries handler as if fromId asked it. Replace to change the transport. */
+  env.query = async (name, data, toId, fromId = globalThis.game.user.id) => {
+    const fn = globalThis.CONFIG.queries[name];
+    if (!fn) throw new Error(`no query handler "${name}"`);
+    return fn(structuredClone(data), { user: users.get(fromId) });
+  };
+  env.setUser = uid => { globalThis.game.user = users.get(uid); return globalThis.game.user; };
+  env.store = store;
+  env.hooks = hooks;
+
+  globalThis.CONST = { DOCUMENT_OWNERSHIP_LEVELS: { ...OWNERSHIP } };
+  globalThis.CONFIG = { queries: {} };
+  globalThis.game = {
+    ready: true, version: "14.370", system: { id: "dnd5e", version: "6.0.6" },
+    user: users.get(o.me ?? userList[0].id),
+    users: {
+      get: uid => users.get(uid) ?? null,
+      filter: fn => userList.filter(fn),
+      find: fn => userList.find(fn),
+      get contents() { return userList; },
+      get activeGM() { return userList.filter(u => u.isGM && u.active).sort((a, b) => a.id.localeCompare(b.id))[0] ?? null; }
+    },
+    modules: { get: mid => modules.get(mid) ?? (typeof o.moduleFallback === "function" ? o.moduleFallback(mid) : undefined) },
+    settings: {
+      get: (m, k) => store.get(`${m}.${k}`),
+      set: async (m, k, v) => { store.set(`${m}.${k}`, structuredClone(v)); return v; },
+      register: (m, k, opt = {}) => { if (!store.has(`${m}.${k}`)) store.set(`${m}.${k}`, opt.default); }
+    },
+    socket: {
+      emit: (channel, data) => { env.emitted.push({ channel, data: structuredClone(data) }); },
+      on: (channel, fn) => { if (!socketListeners.has(channel)) socketListeners.set(channel, []); socketListeners.get(channel).push(fn); },
+      off: channel => socketListeners.delete(channel)
+    },
+    i18n: { localize: k => k, format: k => k, has: () => false },
+    scenes: { viewed: null },
+    messages: { contents: [], get: () => null },
+    folders: { find: () => null }
+  };
+  // As in Foundry, info, warn and error go through notify, so code that wraps notify sees them.
+  globalThis.ui = { notifications: {
+    notify(message, type = "info") { env.notes.push({ type, message }); return { message, type }; },
+    info(m, opt) { return this.notify(m, "info", opt); }, warn(m, opt) { return this.notify(m, "warning", opt); }, error(m, opt) { return this.notify(m, "error", opt); }
+  } };
+  globalThis.foundry = {
+    utils: {
+      randomID, escapeHTML, getProperty, setProperty,
+      deepClone: v => structuredClone(v),
+      mergeObject: (a, b) => Object.assign(a, structuredClone(b))
+    },
+    applications: { apps: { FilePicker: { implementation: {
+      browse: async () => ({ files: [], dirs: [] }),
+      createDirectory: async () => ({}),
+      upload: async (src, dir, file) => { env.uploads.push({ dir, name: file.name, body: JSON.parse(await file.text()) }); return {}; }
+    } } } }
+  };
+  globalThis.Hooks = {
+    on: (name, fn) => { const hid = ++hookId; hooks.set(hid, { name, fn }); return hid; },
+    once: (name, fn) => { const hid = ++hookId; hooks.set(hid, { name, fn: (...a) => { hooks.delete(hid); return fn(...a); } }); return hid; },
+    off: (name, hid) => hooks.delete(hid),
+    call: (name, ...a) => { for (const h of [...hooks.values()]) if (h.name === name && h.fn(...a) === false) return false; return true; },
+    callAll: (name, ...a) => { for (const h of [...hooks.values()]) if (h.name === name) h.fn(...a); return true; }
+  };
+  globalThis.localStorage = { getItem: k => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, String(v)), removeItem: k => ls.delete(k), clear: () => ls.clear() };
+  return env;
+}
