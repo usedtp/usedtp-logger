@@ -9,7 +9,8 @@ Short facts that save the next session from rediscovering them. One line each: w
 
 ## CI (usedtp-logger/.github/workflows/check.yml)
 - Other repos call `usedtp/usedtp-logger/.github/workflows/check.yml@<sha>` with `ci-ref: <sha>`. The called workflow checks out this repo into `.usedtp-ci` for `ci/check-module.mjs` and `ci/eslint.config.mjs`. Zip lines list files explicitly, so `.usedtp-ci` never ships. (2026-12-11)
-- Lint is eslint 9 recommended with no-undef and no-unused-vars off (Foundry globals). Baseline on Dec 11: clean in 5 repos tried; flight-plan has 3 no-regex-spaces and 1 no-unsafe-finally to fix in its own session. (2026-12-11, run locally)
+- Lint is eslint 9 recommended with no-undef ON (since the stage-1 testing work): Foundry v14 and dnd5e globals are listed in `FOUNDRY` in ci/eslint.config.mjs, browser globals for scripts/, Node globals for tests/, test-support/, ci/. A lost import now fails CI. A real Foundry global that lint flags goes into `FOUNDRY`, never an eslint comment in a module. CI installs eslint, @eslint/js and globals (17.15.0). (2026-12-11)
+- First no-undef run over all 9 repos (Dec 11, at each main): 2 fail. roll-lessons scripts/render.mjs:198 calls `canSeeChallenge` without importing it (a real ReferenceError when a non-attack roll with a target shows no outcome); light-cantrip tests/dryrun.test.mjs uses `branchRuns` as a bare global. Both fixed in their own stage-2 sessions; nothing breaks until a repo bumps its pin. (2026-12-11, run locally)
 - check-module accepts `## 1.2.3` and Keep a Changelog `## [1.2.3] - date` headings (wm5e uses the second). (2026-12-11)
 - A version equal to the newest tag passes; the release workflow then skips. Changes that ship nothing (CI, tests, docs) keep the version and make no release. (2026-12-11)
 
