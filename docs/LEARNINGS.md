@@ -6,3 +6,12 @@ Short facts that save the next session from rediscovering them. One line each: w
 - A `setTimeout` left running keeps `node --test` alive until it fires. A 30 s timer cost 30 s per test run. Clear timers in `finally`; flush the logger in an `after` hook. (2026-12-11, timed: 37 s to 8 s)
 - To find what keeps a test process alive: wrap `setTimeout` from a `--import` file, record stacks for long timers, print the ones still live after the tests end. (2026-12-11)
 - `npm test` prints only failures through `test-support/only-failures.mjs`. Use `npm run test:verbose` for the full TAP output. (2026-12-11)
+
+## CI (usedtp-logger/.github/workflows/check.yml)
+- Other repos call `usedtp/usedtp-logger/.github/workflows/check.yml@<sha>` with `ci-ref: <sha>`. The called workflow checks out this repo into `.usedtp-ci` for `ci/check-module.mjs` and `ci/eslint.config.mjs`. Zip lines list files explicitly, so `.usedtp-ci` never ships. (2026-12-11)
+- Lint is eslint 9 recommended with no-undef and no-unused-vars off (Foundry globals). Baseline on Dec 11: clean in 5 repos tried; flight-plan has 3 no-regex-spaces and 1 no-unsafe-finally to fix in its own session. (2026-12-11, run locally)
+- check-module accepts `## 1.2.3` and Keep a Changelog `## [1.2.3] - date` headings (wm5e uses the second). (2026-12-11)
+- A version equal to the newest tag passes; the release workflow then skips. Changes that ship nothing (CI, tests, docs) keep the version and make no release. (2026-12-11)
+
+## Releases
+- This session type cannot edit GitHub releases (PATCH make_latest returns 403), so "point latest back" must be done by Mick on github.com. Without that, any old version installs in Foundry from its own manifest: `https://github.com/usedtp/<repo>/releases/download/<version>/module.json`; its download field points at that version's zip. (2026-12-11, 1.7.0 zip downloaded and checked)
