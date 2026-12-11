@@ -27,10 +27,13 @@ Modules that use it list it under `relationships.requires`, so Foundry installs 
 const log = UsedtpLogger.register("my-module", { title: "My Module" });
 log.info("text", data); log.warn("text", data); log.error("text", err, data);
 log.unclear("unique-key", "text", data);       // once per session per key
-await log.guard("label", async () => { ... }); // logs and shows an error if it throws; the notice says Logged, Sent or Saved on this computer
+await log.guard("label", async () => { ... }, { fallback, notify, rethrow }); // logs and shows an error if it throws; the notice says Logged, Sent or Saved on this computer. Returns fallback on error
+log.trace(); // the last 50 calls; errors carry 10 of them, reports 30
 log.openReport("error" | "unclear", context);
 ```
 Uncaught errors whose stack points into a registered module's folder are logged automatically.
+Modules use the shipped adapter, `templates/diag.mjs`, copied as `scripts/diag.mjs` (see MIGRATION.md).
+The same module, level and message more than 10 times a minute is written once more after the minute with a count (`repeated`); reports are never dropped.
 
 ## GM requests (a player asks the GM to act)
 Use this instead of a module socket whenever the GM does something for a player. A socket message names no sender in Foundry v14, so the GM cannot tell who asked. A query does.
@@ -76,7 +79,7 @@ UsedtpLogger.selfTest.register("my-module", async t => {
   await t.step("does the thing", async () => { t.ok(true, "what should be true"); });
 });
 ```
-Helpers: `step`, `ok`, `equal`, `skip`, `waitFor`, `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
+Helpers: `step`, `ok`, `equal`, `skip`, `until` (`waitFor` is deprecated: it calls `until`), `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
 
 Shared test kit (1.2.0). Use these instead of writing your own copy in each test file:
 | Helper | What it does |

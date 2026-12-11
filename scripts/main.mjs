@@ -9,13 +9,16 @@ const { MODULE_ID } = core;
  * Public API. Available as game.modules.get("usedtp-logger").api and globalThis.UsedtpLogger.
  *   const log = UsedtpLogger.register("my-module", { title: "My Module" });
  *   log.info("text", data); log.warn(...); log.error("text", err, data); log.unclear(key, "text", data);
- *   log.guard("label", async () => { ... });   log.openReport("error" | "unclear", context);
+ *   log.guard("label", async () => { ... }, { fallback, notify, rethrow, data });   log.openReport("error" | "unclear", context);
+ *   log.trace();   // recent calls; reports carry the last 30, errors the last 10
+ *   UsedtpLogger.forModule("my-module", { title });   // what templates/diag.mjs calls
  *   UsedtpLogger.selfTest.register("my-module", async t => { ... });   // live tests, see selftest.mjs
  *   UsedtpLogger.gm.register("my-module", "name", { validate, handler }); // GM side, in init
  *   const r = await UsedtpLogger.gm.request("my-module", "name", data);   // { ok, value } or { ok: false, reason }
  */
 const api = {
   register: core.register,
+  forModule: core.forModule,
   get: core.get,
   openReport: core.openReportDialog,
   openViewer: () => new LogViewer().render(true),

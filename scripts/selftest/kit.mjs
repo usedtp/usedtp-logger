@@ -114,15 +114,9 @@ export class TestContext {
   /** Inside a step: this check cannot run here. The step is recorded as not run with the reason. */
   notRun(reason) { throw new NotRunError(String(reason ?? "not run")); }
 
-  /** Poll until fn returns something truthy. */
-  async waitFor(fn, { timeout = 5000, interval = 100, message = "condition" } = {}) {
-    const end = Date.now() + timeout;
-    while (Date.now() < end) {
-      const v = await fn();
-      if (v) return v;
-      await wait(interval);
-    }
-    throw new AssertionError(`timed out waiting for ${message}`);
+  /** Deprecated: use until(fn, message, { timeout }). Kept for old suites; same 5 s default as before. */
+  waitFor(fn, { timeout = 5000, interval = 100, message = "condition" } = {}) {
+    return this.until(fn, message, { timeout, interval });
   }
 
   /** Is this step of this feature one of the asked ones? */
@@ -189,7 +183,7 @@ export class TestContext {
     const previous = game.scenes.viewed;
     if (previous && previous.id !== scene.id) this.restore.push(() => previous.view());
     await scene.view();
-    await this.waitFor(() => canvas?.ready && canvas.scene?.id === scene.id, { timeout: 15000, message: "sandbox scene" });
+    await this.until(() => canvas?.ready && canvas.scene?.id === scene.id, "sandbox scene", { timeout: 15000 });
     this.sceneDoc = scene;
     return scene;
   }
@@ -221,7 +215,7 @@ export class TestContext {
     if (!scene) throw new AssertionError("call t.scene() first");
     const data = (await actor.getTokenDocument({ x, y })).toObject();
     const [doc] = await scene.createEmbeddedDocuments("Token", [data]);
-    await this.waitFor(() => doc.object, { message: `token for ${actor.name}` });
+    await this.until(() => doc.object, `token for ${actor.name}`, { timeout: 5000 });
     return doc;
   }
 
