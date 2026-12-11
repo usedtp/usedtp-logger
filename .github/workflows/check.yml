@@ -44,7 +44,7 @@ jobs:
           done
       - name: Lint
         run: |
-          npm install --silent --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/lint" eslint@9.39.1 @eslint/js@9.39.1
+          npm install --silent --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/lint" eslint@9.39.1 @eslint/js@9.39.1 globals@17.15.0
           cp "$CI_DIR/ci/eslint.config.mjs" "$RUNNER_TEMP/lint/"
           dirs=""; for d in scripts tests; do [ -d "$d" ] && dirs="$dirs $d"; done
           "$RUNNER_TEMP/lint/node_modules/.bin/eslint" --no-warn-ignored -c "$RUNNER_TEMP/lint/eslint.config.mjs" $dirs
