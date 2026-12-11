@@ -1,4 +1,5 @@
 import { esc } from "../util.mjs";
+import { keepRegistrations } from "../gm-request.mjs";
 import { MODULE_ID, getLogger, runState, suites } from "./env.mjs";
 import { kitSuite } from "./kit-suite.mjs";
 import { saveResult } from "./results.mjs";
@@ -104,7 +105,7 @@ export async function whisperDryRun(r) {
  * exported by its scripts/selftest.mjs, runs the suite tagged with the short commit (result file
  * <id>-<sha7>-<time>.json), traces red warnings to the copy that raised them, whispers the result to this GM,
  * then puts back the installed suite and strings. dryRunSetup() returns { suite, title?, runner?, cleanup? }.
- * Hooks a branch registers in dryRunSetup stay until the page reloads.
+ * Hooks a branch registers in dryRunSetup stay until the page reloads; its GM requests are swapped back to the installed copy's.
  */
 export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = false, resume = false, layout = false } = {}) {
   requireGM();
@@ -126,6 +127,7 @@ export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = 
   let setup = null;
   let restoreSuite = null;
   let undoLang = () => {};
+  let restoreRequests = () => {};
   let result;
   try {
     const manifest = await fetchBranch(`${base}module.json`);
@@ -136,6 +138,8 @@ export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = 
       throw new Error(`${repo}@${tag}: module.json id ${moduleId} is not this repo's, and its url is not https://github.com/usedtp/${repo}`);
     const langPath = manifest?.languages?.find(l => l.lang === "en")?.path ?? "lang/en.json";
     undoLang = mergeLang(await fetchBranch(base + langPath, { optional: true }));
+    // The branch copy's GM requests replace the installed copy's while it runs; the installed ones come back after.
+    restoreRequests = keepRegistrations(moduleId);
     const mod = await importBranch(base, moduleId);
     if (typeof mod?.dryRunSetup !== "function") throw new Error(`${repo}@${tag}: scripts/selftest.mjs exports no dryRunSetup()`);
     setup = (await mod.dryRunSetup({ base, sha, tag })) ?? {};
@@ -159,6 +163,7 @@ export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = 
     restoreSuite?.();
     try { await setup?.cleanup?.(); } catch (err) { await getLogger(MODULE_ID).warn("dry run cleanup failed", { repo, error: err?.message }); }
     undoLang();
+    restoreRequests();
     runState.dryRunning = false;
   }
   await whisperDryRun(result);

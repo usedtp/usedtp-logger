@@ -81,6 +81,26 @@ export function registerGMRequest(moduleId, name, { validate, handler, maxBytes,
   return query;
 }
 
+/**
+ * Saves one module's GM requests. The returned function puts exactly those back and drops any the module
+ * registered since. A dry run loads a second copy of a module whose registrations replace the installed
+ * copy's (one handler per query name): without this the branch copy kept answering players until a reload.
+ */
+export function keepRegistrations(moduleId) {
+  const saved = [...specs.values()].filter(s => s.moduleId === moduleId);
+  return () => {
+    for (const [query, spec] of [...specs]) {
+      if (spec.moduleId !== moduleId) continue;
+      specs.delete(query);
+      delete globalThis.CONFIG?.queries?.[query];
+    }
+    for (const spec of saved) {
+      specs.set(spec.query, spec);
+      globalThis.CONFIG.queries[spec.query] = (data, context) => handle(spec, data, context);
+    }
+  };
+}
+
 async function handle(spec, data, context) {
   if (!globalThis.game?.user?.isGM) return fail("not-gm");
   const id = context?.user?.id;

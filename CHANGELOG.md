@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.12.0
+- Fixed: after a dry run, a module's GM requests kept running the branch copy's handlers until the page was reloaded, because a second registration of the same request replaces the first. A dry run now puts the installed copy's GM requests back when it ends, also when setup fails. New `keepRegistrations(moduleId)` in `scripts/gm-request.mjs`.
+
 ## 1.11.0
 - Self-test: new step "Kit: create, update with -= and delete fire the hooks the test kit fires". It runs the same probe (`scripts/selftest/crud-probe.mjs`) that `tests/kit-contract.test.mjs` runs on the test kit, so a GM's live run shows where the kit and Foundry differ.
 - Test kit v2 for modules (`usedtp-logger/test-kit`, not in the module zip): `installWorld` with actors, items, tokens, scenes, chat messages, uuids, a Roll stub, pre and post hooks, deep `mergeObject` with `-=`, `settle()` and fake timers. v1 (`installFoundry`) still works; its `env.doc` no longer gives two documents the same id.
