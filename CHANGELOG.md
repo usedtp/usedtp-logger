@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+- Self-test: a step or afterFeature that finishes no longer leaves its 30 s timeout timer running. A step that times out no longer has its timer outlive the run.
+- Tests: `npm test` takes about 8 s instead of 38 s and prints only failures and one summary line. `npm run test:verbose` prints everything.
+
 ## 1.7.0
 - Log viewer: opens at once with a "Reading the log files..." line instead of a blank window. The log files are read 16 at a time instead of one by one (5,082 files took 72 s).
 - Log viewer: the window scrolls; the filter bar stays at the top.

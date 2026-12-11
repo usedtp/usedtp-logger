@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 
 // Mocked Foundry, enough for the self-test runner and the logger it reports to.
@@ -1154,3 +1154,35 @@ test("a resumed steps run still reports the step that was never found", async ()
     assert.equal(r.failed, 1, JSON.stringify(r.steps));
   } finally { restore(); }
 });
+
+// UL-2: step and afterFeature timeouts must not leave timers behind.
+const timers = () => process.getActiveResourcesInfo().filter(r => r === "Timeout").length;
+
+test("withTimeout returns the value and clears its timer", async () => {
+  const before = timers();
+  const v = await selfTest.withTimeout(Promise.resolve(7), 60000, "never");
+  assert.equal(v, 7);
+  assert.equal(timers(), before, `timers before ${before}, after ${timers()}`);
+});
+
+test("withTimeout rejects with its message when the promise is too slow", async () => {
+  const before = timers();
+  await assert.rejects(selfTest.withTimeout(new Promise(r => setTimeout(r, 200)), 5, "too slow"), /too slow/);
+  await new Promise(r => setTimeout(r, 250));
+  assert.equal(timers(), before, `timers before ${before}, after ${timers()}`);
+});
+
+test("a step leaves no timer behind", async () => {
+  let before = -1; let after = -1;
+  selfTest.register("mod-timer", async t => {
+    before = timers();
+    await t.step("quick", async () => t.ok(true));
+    after = timers();
+  });
+  const r = await selfTest.runSuite("mod-timer");
+  assert.equal(r.passed, 1);
+  assert.equal(after, before, `timers before ${before}, after ${after}`);
+});
+
+// The logger batches info entries behind a 30 s flush timer. Flush at the end so Node can exit.
+after(async () => { await flush(); });

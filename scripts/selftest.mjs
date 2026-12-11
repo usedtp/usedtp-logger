@@ -60,6 +60,13 @@ function sweepSandboxCards() {
 const setting = (key, fallback) => { try { return game.settings.get(MODULE_ID, key); } catch (err) { return fallback; } };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+/** Settles with `promise`, or rejects with an AssertionError(msg) after ms. Always clears its timer. */
+export function withTimeout(promise, ms, msg) {
+  let timer;
+  const limit = new Promise((_, rej) => { timer = setTimeout(() => rej(new AssertionError(msg)), ms); });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
+
 export function registerSettings() {
   game.settings.register(MODULE_ID, "selfTestAuto", {
     name: "USEDTPLOG.selfTest.auto.name", hint: "USEDTPLOG.selfTest.auto.hint",
@@ -176,7 +183,7 @@ export class TestContext {
     const name = `left behind: ${id}`;
     let diff;
     try {
-      diff = await Promise.race([this.afterFeature(id), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("afterFeature timed out"); })]);
+      diff = await withTimeout(this.afterFeature(id), STEP_TIMEOUT_MS, "afterFeature timed out");
     } catch (err) {
       this.steps.push({ name, feature: id, pass: false, error: `afterFeature failed: ${err?.message ?? err}`, stack: err?.stack });
       return;
@@ -241,7 +248,7 @@ export class TestContext {
     const feature = this.inFeature;
     const start = Date.now();
     try {
-      await Promise.race([fn(), wait(STEP_TIMEOUT_MS).then(() => { throw new AssertionError("step timed out"); })]);
+      await withTimeout(Promise.resolve().then(fn), STEP_TIMEOUT_MS, "step timed out");
       this.steps.push({ name, feature, pass: true, ms: Date.now() - start });
     } catch (err) {
       if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
