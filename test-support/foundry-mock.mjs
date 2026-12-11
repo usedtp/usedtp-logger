@@ -41,7 +41,8 @@ export function installFoundry(o = {}) {
   const userList = (o.users ?? [{ id: "gm1", name: "GM", isGM: true }, { id: "p1", name: "Player", isGM: false }])
     .map(u => ({ active: true, isGM: false, name: u.id, ...u }));
   const users = new Map(userList.map(u => [u.id, u]));
-  for (const u of userList) u.query = (name, data) => env.query(name, data, u.id);
+  // User#query(name, data, { timeout }), sent from game.user to u.
+  for (const u of userList) u.query = (name, data, opts) => env.query(name, data, u.id, globalThis.game.user.id, opts);
 
   let id = 0;
   const randomID = () => `id${(id++).toString().padStart(4, "0")}`;
@@ -92,15 +93,28 @@ export function installFoundry(o = {}) {
     return d;
   };
 
-  /** Hand a socket payload to listeners as if userId sent it. */
-  env.deliver = (channel, data, userId) => {
-    for (const fn of socketListeners.get(channel) ?? []) fn(structuredClone(data), userId);
+  /**
+   * Hand a socket payload to listeners. As in Foundry v14, a module socket listener gets the payload only:
+   * nothing says who sent it. Code that needs the sender must use CONFIG.queries (see env.query).
+   */
+  env.deliver = (channel, data) => {
+    for (const fn of socketListeners.get(channel) ?? []) fn(structuredClone(data));
   };
-  /** Run a CONFIG.queries handler as if fromId asked it. Replace to change the transport. */
-  env.query = async (name, data, toId, fromId = globalThis.game.user.id) => {
+  /**
+   * Run a CONFIG.queries handler on toId as if fromId asked it. As in Foundry v14 the handler gets
+   * (data, { user, timeout }), with user the sending User. Replace env.query to change the transport.
+   */
+  env.query = async (name, data, toId, fromId = globalThis.game.user.id, opts = {}) => {
     const fn = globalThis.CONFIG.queries[name];
     if (!fn) throw new Error(`no query handler "${name}"`);
-    return fn(structuredClone(data), { user: users.get(fromId) });
+    // The handler runs on the receiving client, so game.user is toId while it runs.
+    const caller = globalThis.game.user;
+    globalThis.game.user = users.get(toId) ?? caller;
+    try {
+      return await fn(structuredClone(data), { user: users.get(fromId), timeout: opts?.timeout });
+    } finally {
+      globalThis.game.user = caller;
+    }
   };
   env.setUser = uid => { globalThis.game.user = users.get(uid); return globalThis.game.user; };
   env.store = store;

@@ -5,21 +5,22 @@ import { installFoundry } from "../test-support/foundry-mock.mjs";
 
 // Shared Foundry mock (test-support/foundry-mock.mjs). core.mjs reads the globals only when called.
 let env, uploads;
-const sent = { filter: fn => env.emitted.map(e => e.data).filter(fn), some: fn => env.emitted.map(e => e.data).some(fn) };
 const notes = { get list() { return env.notes.map(n => n.message); } };
 function setup({ meId, gms = [], players = [] }) {
   env = installFoundry({
     users: [...gms.map(id => ({ id, isGM: true })), ...players.map(id => ({ id, isGM: false }))],
     me: meId,
     settings: { "usedtp-logger.consoleLevel": "error", "usedtp-logger.persistInfo": true, "usedtp-logger.persistDebug": false },
-    logger: false
+    logger: false,
+    moduleFallback: id => (["mod-a", "mod-b", "mod-c", "mod-d"].includes(id) ? { id, title: id, active: true } : undefined)
   });
   uploads = env.uploads;
+  core.registerEntryRequest();
 }
 
 const core = await import("../scripts/core.mjs");
 
-beforeEach(() => core._resetPresence());
+beforeEach(() => core._reset());
 
 test("a GM that is not the first GM writes its own error at once", async () => {
   setup({ meId: "gmB", gms: ["gmA", "gmB"] });
@@ -28,46 +29,115 @@ test("a GM that is not the first GM writes its own error at once", async () => {
   assert.equal(outcome, "logged");
   assert.equal(uploads.length, 1);
   assert.equal(uploads[0].body[0].msg, "boom");
-  assert.equal(sent.filter(d => d.action === "entry").length, 0);
+  assert.equal(env.emitted.length, 0);
 });
 
-test("a player with no GM running the logger queues locally", async () => {
-  setup({ meId: "p1", gms: ["gmA"], players: ["p1"] });
+test("a player with no active GM queues locally", async () => {
+  setup({ meId: "p1", gms: [], players: ["p1"] });
   const outcome = await core.register("mod-b").report("error", { comment: "c" });
   assert.equal(outcome, "queued");
   assert.equal(uploads.length, 0);
+  assert.equal(JSON.parse(localStorage.getItem("usedtp-logger.pending")).length, 1);
 });
 
-test("writer is the lowest id among GMs that announced, not a stale GM", () => {
-  setup({ meId: "p1", gms: ["gmA", "gmZ"], players: ["p1"] });
-  assert.equal(core.writerId(), null);
-  core.onSocket({ action: "hello", from: "gmZ" });
-  assert.equal(core.writerId(), "gmZ"); // gmA never announced: its logger is off
-  core.onSocket({ action: "here", from: "gmA", to: "p1" });
-  assert.equal(core.writerId(), "gmA");
-  core.onUserConnected({ id: "gmA" }, false);
-  assert.equal(core.writerId(), "gmZ");
-});
+/* ---------- Backlog 4 (UL-1, UL-5): player entries go to the active GM by query ---------- */
 
-test("only the chosen GM writes a player's entry and acks it", async () => {
-  setup({ meId: "gmZ", gms: ["gmA", "gmZ"], players: ["p1"] });
-  core.announce();
-  core.onSocket({ action: "hello", from: "gmA" });
-  const entry = { id: "e1", module: "mod-c", level: "error", msg: "m", userId: "p1" };
-  core.onSocket({ action: "entry", entry, from: "p1" }); // gmA is the writer
-  await new Promise(r => setTimeout(r, 10));
-  assert.equal(uploads.length, 0);
-  core.onUserConnected({ id: "gmA" }, false);
-  core.onSocket({ action: "entry", entry, from: "p1" }); // now gmZ is the writer
-  await new Promise(r => setTimeout(r, 10));
+const entryQuery = "usedtp-logger.entry";
+const asPlayer = (entry, from = "p1") => CONFIG.queries[entryQuery](entry, { user: game.users.get(from) });
+const goodEntry = over => ({ id: "e1", module: "mod-c", level: "error", msg: "m", user: "Player", userId: "p1", gm: false, ...over });
+
+test("a player's entry reaches the active GM by query and is written with the sender Foundry names", async () => {
+  setup({ meId: "p1", gms: ["gmA"], players: ["p1"] });
+  const outcome = await core.register("mod-c").error("boom", new Error("x"));
+  assert.equal(outcome, "sent");
   assert.equal(uploads.length, 1);
-  assert.ok(sent.some(d => d.action === "ack" && d.id === "e1" && d.to === "p1"));
+  const e = uploads[0].body[0];
+  assert.equal(e.msg, "boom");
+  assert.equal(e.userId, "p1");
+  assert.equal(e.user, "p1");
+  assert.equal(e.gm, false);
+  assert.equal(env.emitted.length, 0, "nothing goes over the socket");
 });
 
-test("a GM answers hello with here", () => {
+test("only the active GM writes a player's entry", async () => {
+  setup({ meId: "gmZ", gms: ["gmA", "gmZ"], players: ["p1"] });
+  assert.deepEqual(await asPlayer(goodEntry()), { ok: true, value: true }, "a GM that is asked writes it");
+  assert.equal(uploads.length, 1);
+  setup({ meId: "p1", gms: ["gmA", "gmZ"], players: ["p1"] });
+  let asked;
+  env.query = async (name, data, toId) => { asked = toId; return { ok: true, value: true }; };
+  await core.register("mod-c").error("x");
+  assert.equal(asked, "gmA", "the request goes to game.users.activeGM");
+});
+
+test("forged user fields are replaced by the real sender", async () => {
   setup({ meId: "gmA", gms: ["gmA"], players: ["p1"] });
-  core.onSocket({ action: "hello", from: "p1" });
-  assert.ok(sent.some(d => d.action === "here" && d.from === "gmA" && d.to === "p1"));
+  await asPlayer(goodEntry({ user: "GM", userId: "gmA", gm: true }));
+  const e = uploads[0].body[0];
+  assert.deepEqual([e.user, e.userId, e.gm], ["p1", "p1", false]);
+});
+
+test("an entry with a path, an unknown module, an unknown level or no message is refused and nothing is written", async () => {
+  setup({ meId: "gmA", gms: ["gmA"], players: ["p1"] });
+  for (const bad of [
+    goodEntry({ module: "../modules/x" }), goodEntry({ module: "not-installed" }), goodEntry({ module: "Mod-C" }),
+    goodEntry({ level: "fatal" }), goodEntry({ msg: undefined }), goodEntry({ id: 5 }), [goodEntry()], "text", null
+  ]) {
+    assert.deepEqual(await asPlayer(bad), { ok: false, reason: "invalid" }, JSON.stringify(bad));
+  }
+  assert.equal(uploads.length, 0);
+});
+
+test("an oversized entry is refused", async () => {
+  setup({ meId: "gmA", gms: ["gmA"], players: ["p1"] });
+  assert.deepEqual(await asPlayer(goodEntry({ msg: "x".repeat(20000) })), { ok: false, reason: "too-big" });
+  assert.equal(uploads.length, 0);
+});
+
+test("report text in the GM notice is escaped", async () => {
+  setup({ meId: "gmA", gms: ["gmA"], players: ["p1"] });
+  game.i18n.format = (k, d) => `${k} ${d.user} ${d.module} ${d.category}`;
+  await asPlayer(goodEntry({ level: "report", moduleTitle: "<img src=x onerror=alert(1)>", category: "<b>" }));
+  assert.equal(notes.list.length, 1);
+  assert.doesNotMatch(notes.list[0], /<img|<b>/);
+  assert.match(notes.list[0], /&lt;img/);
+});
+
+test("a send the GM could not take stays queued; a refused one is dropped and logged to the console", async () => {
+  setup({ meId: "p1", gms: ["gmA"], players: ["p1"] });
+  env.query = async () => { throw new Error("The query timed out"); };
+  assert.equal(await core.register("mod-c").error("x"), "queued");
+  assert.equal(JSON.parse(localStorage.getItem("usedtp-logger.pending")).length, 1);
+  core._reset();
+  localStorage.clear();
+  env.query = async () => ({ ok: false, reason: "invalid" });
+  const errs = [];
+  const orig = console.error;
+  console.error = (...a) => errs.push(a.join(" "));
+  try { assert.equal(await core.register("mod-c").error("y"), "rejected"); } finally { console.error = orig; }
+  assert.equal(localStorage.getItem("usedtp-logger.pending"), null);
+  assert.ok(errs.some(t => /invalid/.test(t)), errs.join("|"));
+});
+
+test("queued entries are sent once a GM is there", async () => {
+  setup({ meId: "p1", gms: [], players: ["p1"] });
+  await core.register("mod-c").error("x");
+  assert.equal(uploads.length, 0);
+  setup({ meId: "p1", gms: ["gmA"], players: ["p1"] });
+  localStorage.setItem("usedtp-logger.pending", JSON.stringify([goodEntry({ id: "q1" })]));
+  assert.equal(await core.resendQueued(), 1);
+  assert.equal(uploads.length, 1);
+  assert.equal(localStorage.getItem("usedtp-logger.pending"), null);
+});
+
+test("batchPath never puts an unsafe module id in a path", () => {
+  assert.match(core.batchPath("../x").dir, /^usedtp-logs\/invalid-module\//);
+  assert.match(core.batchPath("mod-a").dir, /^usedtp-logs\/mod-a\//);
+});
+
+test("the logger no longer uses the socket", async () => {
+  const src = await import("node:fs").then(fs => fs.readFileSync(new URL("../scripts/core.mjs", import.meta.url), "utf8") + fs.readFileSync(new URL("../scripts/main.mjs", import.meta.url), "utf8"));
+  assert.doesNotMatch(src, /socket\.(emit|on)\(/);
 });
 
 test("guard reports the real outcome and still returns at once", async () => {

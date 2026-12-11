@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0
+- Security: a player's log entries now go to the active GM as a Foundry query instead of a module socket message. Foundry names who sent a query; a socket message names no sender. The GM writes the entry under that user, whatever the entry says, and refuses an entry whose module is not installed or not a plain module id, whose level is unknown, that is over 16 KB, or that comes faster than 120 a minute from one user. A crafted message can no longer make the GM's browser write files outside `usedtp-logs/<module>/`, flood the disk, or pretend to come from the GM.
+- Report text from players is escaped in the GM's notice.
+- The hello, here and ack socket messages and the GM election are gone; `game.users.activeGM` writes players' entries. The module no longer opens a socket.
+- New `UsedtpLogger.gm.register(moduleId, name, { validate, handler })` and `UsedtpLogger.gm.request(moduleId, name, data)` for any usedtp module that needs a GM to act for a player. The handler runs only on a GM, for the real sender, after the size, rate and validate checks. Every answer is `{ ok: true, value }` or `{ ok: false, reason }`.
+- A report the GM refuses says so instead of claiming it was sent.
+
 ## 1.7.2
 - No change in behaviour. The self-test code is split from one 1,133-line file into six files under `scripts/selftest/` (shared state, test kit, runner, result files, dry run, the logger's own suite). `scripts/selftest.mjs` keeps the same exports, so modules and dry-run macros need no change.
 - Helpers that were copied between the logger and the self-test (HTML escaping, folder making, JSON upload) now live once in `scripts/util.mjs`.

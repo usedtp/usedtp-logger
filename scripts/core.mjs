@@ -1,4 +1,5 @@
 import { esc, FP, dirMaker, uploadJson } from "./util.mjs";
+import { configure as configureGMRequests, registerGMRequest, requestGM, MODULE_ID_PATTERN } from "./gm-request.mjs";
 /*
  * usedtp Logger core.
  *
@@ -8,23 +9,26 @@ import { esc, FP, dirMaker, uploadJson } from "./util.mjs";
  *
  * Who writes:
  *  - A GM's browser writes its own entries directly.
- *  - A player's browser sends its entries to every GM by socket. Exactly one GM writes them: the GM with the
- *    lowest user id among GMs that announced they run usedtp Logger (hello/here handshake). A GM whose
- *    browser has the logger off never announces, so it is never chosen.
- *  - With no such GM online, a player's entries wait in local storage and are sent when one connects.
+ *  - A player's browser sends its entries to game.users.activeGM as a GM request (gm-request.mjs, a
+ *    CONFIG.queries handler). Foundry names the sender, so the GM writes the entry under that user, not the
+ *    one in the payload. The GM checks module id, level, size and rate before it writes anything.
+ *  - With no active GM, or when the GM could not take it, a player's entries wait in local storage and are
+ *    sent when a GM connects. An entry the GM refuses is dropped and shown in the console.
  *  - The viewer drops repeated entry ids, so a rare double write never shows twice.
  *
  * Browsers cannot delete files through Foundry, so old logs are removed by hand from the Data folder.
  */
 
 export const MODULE_ID = "usedtp-logger";
-export const CHANNEL = `module.${MODULE_ID}`;
 export const LOG_DIR = "usedtp-logs";
 export const STATUS_FILE = "report-status.json";
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40, report: 50 };
 const FLUSH_MS = 30000;
-const ACK_MS = 5000;
+const ENTRY_REQUEST = "entry";
+const ENTRY_MAX_BYTES = 16384;
+const ENTRY_LIMIT = { limit: 120, perMs: 60000 };
+const RETRY = new Set(["no-gm", "timeout", "unreachable", "not-gm", "rate", "error"]);
 const QUEUE_KEY = `${MODULE_ID}.pending`;
 const DATA_MAX = 8000;
 
@@ -33,22 +37,14 @@ let queue = [];
 let timer = null;
 let seq = 0;
 const ensureDir = dirMaker();
-const waiting = new Map();
 let resending = false;
-const loggerGMs = new Set();
+let retryTimer = null;
 
 /** Any GM writes its own entries. */
 export const isWriter = () => !!game.user?.isGM;
 
-/** The GM that writes players' entries: lowest id among online GMs running usedtp Logger. */
-export function writerId() {
-  const ids = [...loggerGMs].filter(id => { const u = game.users?.get(id); return u?.isGM && u.active !== false; }).sort();
-  return ids[0] ?? null;
-}
-const isPlayerWriter = () => isWriter() && writerId() === game.user?.id;
-
-/** Test hook: forget known GMs. */
-export function _resetPresence() { loggerGMs.clear(); waiting.clear(); queue = []; clearTimeout(timer); timer = null; }
+/** Test hook: forget queued entries and timers. */
+export function _reset() { queue = []; clearTimeout(timer); timer = null; clearTimeout(retryTimer); retryTimer = null; resending = false; }
 
 function setting(key, fallback) {
   try { return game.settings.get(MODULE_ID, key); } catch (err) { return fallback; }
@@ -107,7 +103,8 @@ export function batchPath(moduleId, date = new Date(), n = 0, id = "") {
   const iso = date.toISOString();
   const day = iso.slice(0, 10);
   const time = iso.slice(11, 19).replace(/:/g, "");
-  return { dir: `${LOG_DIR}/${moduleId}/${day}`, name: `${time}-${String(n).padStart(3, "0")}${id ? `-${id}` : ""}.json` };
+  const safe = typeof moduleId === "string" && MODULE_ID_PATTERN.test(moduleId) ? moduleId : "invalid-module";
+  return { dir: `${LOG_DIR}/${safe}/${day}`, name: `${time}-${String(n).padStart(3, "0")}${id ? `-${id}` : ""}.json` };
 }
 
 const upload = (dir, name, data) => uploadJson(ensureDir, dir, name, data);
@@ -151,15 +148,32 @@ export async function flush() {
 async function receive(entry) {
   await enqueue([entry], entry.level === "report" || entry.level === "error");
   if (entry.level === "report" && game.user?.isGM && entry.userId !== game.user.id) {
-    ui.notifications?.info(game.i18n.format("USEDTPLOG.received", { user: entry.user ?? "?", module: entry.moduleTitle ?? entry.module, category: entry.category ?? "" }));
+    ui.notifications?.info(game.i18n.format("USEDTPLOG.received", {
+      user: esc(entry.user ?? "?"), module: esc(entry.moduleTitle ?? entry.module), category: esc(entry.category ?? "")
+    }));
   }
 }
 
-function emitWithAck(entry) {
-  return new Promise(res => {
-    const t = setTimeout(() => { waiting.delete(entry.id); res(false); }, ACK_MS);
-    waiting.set(entry.id, () => { clearTimeout(t); waiting.delete(entry.id); res(true); });
-    game.socket.emit(CHANNEL, { action: "entry", entry, from: game.user?.id });
+/** True only for an entry a GM may write: known level, installed module, string id and message. */
+export function validEntry(e) {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return false;
+  if (typeof e.id !== "string" || !e.id || e.id.length > 64) return false;
+  if (typeof e.msg !== "string" || !(e.level in LEVELS)) return false;
+  if (typeof e.module !== "string" || !MODULE_ID_PATTERN.test(e.module)) return false;
+  return e.module === MODULE_ID || !!game.modules?.get(e.module);
+}
+
+/** Registers the GM side of entry delivery. Call once in init. */
+export function registerEntryRequest() {
+  configureGMRequests({ logError: (moduleId, label, err, data) => register(moduleId).error(label, err, data) });
+  return registerGMRequest(MODULE_ID, ENTRY_REQUEST, {
+    validate: validEntry,
+    handler: async (entry, sender) => {
+      await receive({ ...entry, user: sender.name, userId: sender.id, gm: !!sender.isGM });
+      return true;
+    },
+    maxBytes: ENTRY_MAX_BYTES,
+    ...ENTRY_LIMIT
   });
 }
 
@@ -169,60 +183,46 @@ function enqueueLocal(entry) {
   storage.save(list);
 }
 
-/** @returns {Promise<"logged"|"sent"|"queued">} */
+function retrySoon() {
+  retryTimer ??= setTimeout(() => { retryTimer = null; resendQueued(); }, ENTRY_LIMIT.perMs);
+}
+
+/** Sends one entry to the active GM. @returns {Promise<"sent"|"queued"|"rejected">} */
+async function send(entry) {
+  const r = await requestGM(MODULE_ID, ENTRY_REQUEST, entry);
+  if (r.ok) return "sent";
+  if (RETRY.has(r.reason)) {
+    if (r.reason === "rate") retrySoon();
+    return "queued";
+  }
+  console.error(`${MODULE_ID} | the GM refused a log entry (${r.reason})`, entry);
+  return "rejected";
+}
+
+/** @returns {Promise<"logged"|"sent"|"queued"|"rejected">} */
 export async function deliver(entry) {
   if (isWriter()) { await receive(entry); return "logged"; }
-  if (!game.ready || !writerId()) { enqueueLocal(entry); return "queued"; }
-  if (await emitWithAck(entry)) return "sent";
-  enqueueLocal(entry);
-  return "queued";
+  if (!game.ready || !game.users?.activeGM) { enqueueLocal(entry); return "queued"; }
+  const outcome = await send(entry);
+  if (outcome === "queued") enqueueLocal(entry);
+  return outcome;
 }
 
-/** Tells every browser this one runs usedtp Logger. GMs answer with "here". */
-export function announce() {
-  if (isWriter()) loggerGMs.add(game.user.id);
-  game.socket?.emit(CHANNEL, { action: "hello", from: game.user?.id });
-}
-
-function noteGM(userId) {
-  if (!userId || !game.users?.get(userId)?.isGM) return false;
-  const isNew = !loggerGMs.has(userId);
-  loggerGMs.add(userId);
-  return isNew;
-}
-
+/** A GM came online: send what this browser queued. */
 export function onUserConnected(user, connected) {
-  if (!connected) { loggerGMs.delete(user?.id); return; }
-}
-
-export function onSocket(data) {
-  if (data?.action === "entry") {
-    if (!isPlayerWriter() || !data.entry) return;
-    receive(data.entry)
-      .then(() => game.socket.emit(CHANNEL, { action: "ack", id: data.entry.id, to: data.entry.userId }))
-      .catch(err => console.error(`${MODULE_ID} | entry not logged`, err));
-  } else if (data?.action === "ack") {
-    if (data.to === game.user?.id) waiting.get(data.id)?.();
-  } else if (data?.action === "hello") {
-    const isNew = noteGM(data.from);
-    if (isWriter()) game.socket.emit(CHANNEL, { action: "here", from: game.user.id, to: data.from });
-    if (isNew) setTimeout(() => resendQueued(), 1000);
-  } else if (data?.action === "here") {
-    if (data.to && data.to !== game.user?.id) return;
-    if (noteGM(data.from)) setTimeout(() => resendQueued(), 1000);
-  }
+  if (connected && user?.isGM && !isWriter()) setTimeout(() => resendQueued(), 1000);
 }
 
 export async function resendQueued() {
   if (resending) return 0;
   const list = storage.load();
-  if (!list.length || (!isWriter() && !writerId())) return 0;
+  if (!list.length || (!isWriter() && !game.users?.activeGM)) return 0;
   resending = true;
   const left = [];
   try {
     for (const e of list) {
       if (isWriter()) await receive(e);
-      else if (!(await emitWithAck(e))) left.push(e);
+      else if ((await send(e)) === "queued") left.push(e);
     }
   } finally {
     storage.save(left);
