@@ -6,6 +6,7 @@ Short facts that save the next session from rediscovering them. One line each: w
 - A `setTimeout` left running keeps `node --test` alive until it fires. A 30 s timer cost 30 s per test run. Clear timers in `finally`; flush the logger in an `after` hook. (2026-12-11, timed: 37 s to 8 s)
 - To find what keeps a test process alive: wrap `setTimeout` from a `--import` file, record stacks for long timers, print the ones still live after the tests end. (2026-12-11)
 - `npm test` prints only failures through `test-support/only-failures.mjs`. Use `npm run test:verbose` for the full TAP output. (2026-12-11)
+- The failures-only reporter prints `FAIL <file>:<line> <name>`: for a failed assert the line of the check (first stack frame of the AssertionError), for a thrown error the test's line plus the error type and its first 3 stack frames outside node:internal. It prints the first 10 failures and counts the rest. A node:test reporter cannot stop the run, only stop printing. (2026-12-11)
 
 ## CI (usedtp-logger/.github/workflows/check.yml)
 - Other repos call `usedtp/usedtp-logger/.github/workflows/check.yml@<sha>` with `ci-ref: <sha>`. The called workflow checks out this repo into `.usedtp-ci` for `ci/check-module.mjs` and `ci/eslint.config.mjs`. Zip lines list files explicitly, so `.usedtp-ci` never ships. (2026-12-11)
