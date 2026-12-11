@@ -1,3 +1,5 @@
+import { crudDiff, crudProbe } from "./crud-probe.mjs";
+
 export async function kitSuite(t) {
   await t.scene();
   const actor = await t.actor({
@@ -34,6 +36,12 @@ export async function kitSuite(t) {
     t.ok(actor.effects.has(keep.id), "Keep still there");
     await t.dropEffects(actor);
     t.equal(actor.effects.size, 0, "all gone");
+  });
+
+  await t.step("Kit: create, update with -= and delete fire the hooks the test kit fires (kit contract)", async () => {
+    const got = await crudProbe(actor);
+    const diff = crudDiff(got);
+    t.ok(diff.length === 0, `Foundry differs from the test kit: ${diff.join("; ")}`);
   });
 
   let card = null;

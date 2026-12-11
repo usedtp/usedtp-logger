@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.0
+- Self-test: new step "Kit: create, update with -= and delete fire the hooks the test kit fires". It runs the same probe (`scripts/selftest/crud-probe.mjs`) that `tests/kit-contract.test.mjs` runs on the test kit, so a GM's live run shows where the kit and Foundry differ.
+- Test kit v2 for modules (`usedtp-logger/test-kit`, not in the module zip): `installWorld` with actors, items, tokens, scenes, chat messages, uuids, a Roll stub, pre and post hooks, deep `mergeObject` with `-=`, `settle()` and fake timers. v1 (`installFoundry`) still works; its `env.doc` no longer gives two documents the same id.
+- CI and tests only: `no-undef` lint with Foundry and dnd5e globals, a reporter that prints file and line of each failure, `npm run check` (what CI runs), and contract tests that keep the kit's logger stub in line with the real logger.
+
 ## 1.10.0
 - Viewer: reads the last 7 days instead of every log file ever written. A **Load older days** button reads the rest. When more than 300 entries match, it says how many it is not drawing. Export text saves the entries shown.
 - **Log info to file** now defaults to off for new worlds. Warnings, errors and reports are always written. A world that set it keeps its setting.
