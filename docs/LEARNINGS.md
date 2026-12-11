@@ -26,6 +26,11 @@ Short facts that save the next session from rediscovering them. One line each: w
 - After moving code between files, run eslint with no-undef on and Foundry globals declared to list every missing import. (2026-12-11)
 - Self-test Node tests are split by area into tests/selftest-*.test.mjs with setup in tests/helpers/selftest-env.mjs. Each file runs in its own process, in parallel: npm test 8 s to 5 s. (2026-12-11)
 
+## Self-test safety (1.8.1)
+- A run's cards are only those spoken by a sandbox actor (`isSandboxCard` in env.mjs). Never key cleanup on `author === game.user`: the GM is the author of real game chat too. (2026-12-11)
+- A run flag is not proof a run made a document: players can set flags on what they own. Sweep needs flag + `isSandbox` + no player owner + GM author for cards. (2026-12-11)
+- Settings a run changes go through `remember`/`forget` in scripts/selftest/recover.mjs (localStorage), so a closed tab is undone on the next load. `tests/helpers/selftest-env.mjs` turns localStorage off; a test that needs it puts a Map-backed one back (see tests/selftest-world-safe.test.mjs). (2026-12-11)
+
 ## Foundry v14: who sent a message (checked 2026-12-11 in @league-of-foundry-developers/foundry-vtt-types 14.370)
 - `game.socket` is a plain socket.io client (client/game.d.mts:58). A module socket listener gets only what the sender emitted; nothing names the sender. A `from` or `userId` in the payload is whatever the sender typed. Never let a GM act on a socket message.
 - `CONFIG.queries` handlers are called as `(queryData, { user, timeout })`, `user` being the User who sent it (client/config.d.mts:1835-1850). Send one with `user.query(name, data, { timeout })` (client/documents/user.d.mts:1233). Names must be prefixed with the module id (config.d.mts:558). Use `UsedtpLogger.gm.register/request` (scripts/gm-request.mjs), which adds GM-only, size, rate and validate checks.

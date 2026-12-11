@@ -40,12 +40,38 @@ export const CLIENT = Math.random().toString(36).slice(2, 10);
  */
 export const sandboxActors = new Set();
 
+/** A card the run made: spoken by a sandbox actor. The GM's own cards are never counted, whoever wrote them (UL-3). */
+export const isSandboxCard = m => sandboxActors.has(m?.speaker?.actor);
+
+/**
+ * Whether a document belongs to a self-test sandbox: a scene or actor in the self-test folder, or a token, item,
+ * effect, combat or chat card on or about one. Modules call it (UsedtpLogger.selfTest.isSandbox) to leave sandbox
+ * scenes alone instead of copying the folder name.
+ */
+export function isSandbox(doc, depth = 0) {
+  if (!doc || typeof doc !== "object" || depth > 4) return false;
+  if (doc.folder?.name === FOLDER) return true;
+  if (sandboxActors.has(doc.id)) return true;
+  const speaker = doc.speaker?.actor;
+  if (speaker) return sandboxActors.has(speaker) || isSandbox(globalThis.game?.actors?.get?.(speaker), depth + 1);
+  const up = doc.parent ?? doc.scene ?? doc.actor ?? null;
+  return up && up !== doc ? isSandbox(up, depth + 1) : false;
+}
+
+/** Owned by everyone or by a user who is not a GM. Players can set flags on such a document, so the sweep never trusts it (UL-8). */
+export function playerOwned(doc) {
+  const OWNER = globalThis.CONST?.DOCUMENT_OWNERSHIP_LEVELS?.OWNER ?? 3;
+  const own = doc?.ownership ?? {};
+  if ((own.default ?? 0) >= OWNER) return true;
+  return Object.entries(own).some(([id, lvl]) => id !== "default" && lvl >= OWNER && !globalThis.game?.users?.get?.(id)?.isGM);
+}
+
 
 export function sweepSandboxCards() {
   if (runState.sweeping) return;
   runState.sweeping = true;
   Hooks.on("createChatMessage", async m => {
-    if (runState.activeSuites || !game.user?.isGM || !sandboxActors.has(m.speaker?.actor)) return;
+    if (runState.activeSuites || !game.user?.isGM || !isSandboxCard(m)) return;
     try {
       await game.messages.get(m.id)?.delete();
     } catch (err) {

@@ -1,5 +1,6 @@
 import { AssertionError, DICE_ENTRY_OVERRIDES, FLAG_SCOPE, FOLDER, NotRunError, STEP_TIMEOUT_MS, failedCount, getLogger, newRunId, notRunOf, passedCount, sandboxActors, stepKeys, wait, withTimeout } from "./env.mjs";
 import { saveParts } from "./results.mjs";
+import { forget, remember } from "./recover.mjs";
 
 /** Everything a suite gets: steps, checks, and a sandbox it does not have to clean up. */
 export class TestContext {
@@ -421,8 +422,9 @@ export async function overrideDiceEntry() {
     if (!game.settings.settings?.has?.(`${o.namespace}.${o.key}`)) continue;
     try {
       const before = game.settings.get(o.namespace, o.key);
+      const noted = remember(o.namespace, o.key, before);
       await game.settings.set(o.namespace, o.key, o.value);
-      undo.push(() => game.settings.set(o.namespace, o.key, before));
+      undo.push(async () => { await game.settings.set(o.namespace, o.key, before); if (noted) forget(o.namespace, o.key); });
     } catch (err) { /* setting not writable here */ }
   }
   return async () => { for (const fn of undo.reverse()) { try { await fn(); } catch (err) { /* best effort */ } } };

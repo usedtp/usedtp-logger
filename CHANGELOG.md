@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.1
+- Self-test: the GM's own chat cards are no longer removed by a run. Before, every card the GM posted while a suite ran (the 8 s after an update included) was deleted at cleanup. Only cards spoken by a sandbox actor count now; a suite card with no sandbox speaker goes to `t.track()`.
+- Self-test: the resume sweep deletes a flagged document only if it is in the sandbox (self-test folder, or on or about something there), owned by no player, and, for a card, written by a GM. A player could set the run flag on their own character or card and have it deleted.
+- Self-test: the settings a run changes (message mode, manual dice) and the run lock are noted in the browser before the change. A tab closed mid-run gets them back on the next load instead of keeping GM-only rolls, manual dice off and a 10-minute lock.
+- New `UsedtpLogger.selfTest.isSandbox(doc)`: true for a scene or actor in the self-test folder and for anything on or about one. Modules use it instead of copying the folder name.
+
 ## 1.8.0
 - Security: a player's log entries now go to the active GM as a Foundry query instead of a module socket message. Foundry names who sent a query; a socket message names no sender. The GM writes the entry under that user, whatever the entry says, and refuses an entry whose module is not installed or not a plain module id, whose level is unknown, that is over 16 KB, or that comes faster than 120 a minute from one user. A crafted message can no longer make the GM's browser write files outside `usedtp-logs/<module>/`, flood the disk, or pretend to come from the GM.
 - Report text from players is escaped in the GM's notice.

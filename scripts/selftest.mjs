@@ -15,14 +15,16 @@ import { setCore } from "./selftest/env.mjs";
  * the module's name (failures as errors) and a summary is whispered to the GM.
  *
  * Code layout (scripts/selftest/): env.mjs shared state and helpers, kit.mjs the TestContext a suite gets,
- * runner.mjs registering and running suites, results.mjs result files and leftovers, dry-run.mjs running a branch,
+ * runner.mjs registering and running suites, results.mjs result files and leftovers, recover.mjs putting back settings
+ * after a run that did not finish, dry-run.mjs running a branch,
  * kit-suite.mjs the logger's own live suite. Only this file imports core.mjs, so a dry run of a logger branch
  * (which rewrites this file's imports) keeps the installed core.
  */
 
 setCore(core);
 
-export { withTimeout } from "./selftest/env.mjs";
+export { withTimeout, isSandbox } from "./selftest/env.mjs";
+export { recover } from "./selftest/recover.mjs";
 export { TestContext } from "./selftest/kit.mjs";
 export { traceSource, sweepRuns } from "./selftest/results.mjs";
 export { registerSettings, register, registeredSuites, installedVersion, runSuite, runPending, scheduleAutoRun } from "./selftest/runner.mjs";
