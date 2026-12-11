@@ -8,7 +8,7 @@
     "check": "node ci/check.mjs"
   },
   "exports": {
-    "./test-kit": "./test-support/foundry-mock.mjs",
+    "./test-kit": "./test-support/kit.mjs",
     "./test-reporter": "./test-support/only-failures.mjs"
   }
 }
