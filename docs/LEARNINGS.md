@@ -25,3 +25,9 @@ Short facts that save the next session from rediscovering them. One line each: w
 - Shared mutable runner state is `runState` in env.mjs. A local `const state` in runPending shadowed an imported `state` and broke 15 tests; do not name imports after common locals. (2026-12-11)
 - After moving code between files, run eslint with no-undef on and Foundry globals declared to list every missing import. (2026-12-11)
 - Self-test Node tests are split by area into tests/selftest-*.test.mjs with setup in tests/helpers/selftest-env.mjs. Each file runs in its own process, in parallel: npm test 8 s to 5 s. (2026-12-11)
+
+## Foundry v14: who sent a message (checked 2026-12-11 in @league-of-foundry-developers/foundry-vtt-types 14.370)
+- `game.socket` is a plain socket.io client (client/game.d.mts:58). A module socket listener gets only what the sender emitted; nothing names the sender. A `from` or `userId` in the payload is whatever the sender typed. Never let a GM act on a socket message.
+- `CONFIG.queries` handlers are called as `(queryData, { user, timeout })`, `user` being the User who sent it (client/config.d.mts:1835-1850). Send one with `user.query(name, data, { timeout })` (client/documents/user.d.mts:1233). Names must be prefixed with the module id (config.d.mts:558). Use `UsedtpLogger.gm.register/request` (scripts/gm-request.mjs), which adds GM-only, size, rate and validate checks.
+- Inferred, not seen in source: the server, not the sending client, fills in `user`. The server code is not in the types package. Confirm in a live world before relying on it for anything beyond the logger.
+- The test kit now matches both: `env.deliver(channel, data)` passes no sender; a query handler runs with `game.user` set to the receiving user. A test that passed a sender id to a socket listener was testing something Foundry never does. (2026-12-11)

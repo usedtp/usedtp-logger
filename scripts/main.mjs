@@ -1,6 +1,7 @@
 import * as core from "./core.mjs";
 import { registerMenus, LogViewer } from "./reports-app.mjs";
 import * as selfTest from "./selftest.mjs";
+import { registerGMRequest, requestGM } from "./gm-request.mjs";
 
 const { MODULE_ID } = core;
 
@@ -10,6 +11,8 @@ const { MODULE_ID } = core;
  *   log.info("text", data); log.warn(...); log.error("text", err, data); log.unclear(key, "text", data);
  *   log.guard("label", async () => { ... });   log.openReport("error" | "unclear", context);
  *   UsedtpLogger.selfTest.register("my-module", async t => { ... });   // live tests, see selftest.mjs
+ *   UsedtpLogger.gm.register("my-module", "name", { validate, handler }); // GM side, in init
+ *   const r = await UsedtpLogger.gm.request("my-module", "name", data);   // { ok, value } or { ok: false, reason }
  */
 const api = {
   register: core.register,
@@ -18,6 +21,7 @@ const api = {
   openViewer: () => new LogViewer().render(true),
   flush: core.flush,
   Logger: core.Logger,
+  gm: { register: registerGMRequest, request: requestGM },
   selfTest: {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),
@@ -57,6 +61,7 @@ Hooks.once("init", () => {
     type: Boolean,
     default: false
   });
+  core.registerEntryRequest();
   registerMenus();
   selfTest.registerSettings();
   core.captureUncaught();
@@ -64,8 +69,6 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  game.socket?.on(core.CHANNEL, core.onSocket);
-  core.announce();
   setTimeout(() => core.resendQueued(), 3000);
   Hooks.on("userConnected", (user, connected) => core.onUserConnected(user, connected));
   globalThis.addEventListener?.("beforeunload", () => { core.flush(); });

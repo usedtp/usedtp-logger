@@ -45,14 +45,22 @@ test("documents: update merges dotted keys and records the call; delete marks it
   assert.equal(d.deleted, true);
 });
 
-test("socket: emit is recorded; deliver hands the payload and the sender id to listeners", () => {
+test("socket: emit is recorded; deliver hands listeners the payload only, as Foundry v14 does", () => {
   const env = installFoundry();
   const got = [];
-  game.socket.on("module.x", (data, userId) => got.push([data, userId]));
+  game.socket.on("module.x", (...args) => got.push(args));
   game.socket.emit("module.x", { a: 1 });
   assert.deepEqual(env.emitted, [{ channel: "module.x", data: { a: 1 } }]);
   env.deliver("module.x", { b: 2 }, "p1");
-  assert.deepEqual(got, [[{ b: 2 }, "p1"]]);
+  assert.deepEqual(got, [[{ b: 2 }]]);
+});
+
+test("query: User#query runs the CONFIG.queries handler with (data, { user, timeout }), user the sender", async () => {
+  installFoundry({ me: "p1" });
+  CONFIG.queries["mod.ask"] = (data, ctx) => ({ data, from: ctx.user.id, timeout: ctx.timeout, on: game.user.id });
+  const r = await game.users.activeGM.query("mod.ask", { a: 1 }, { timeout: 700 });
+  assert.deepEqual(r, { data: { a: 1 }, from: "p1", timeout: 700, on: "gm1" }, "the handler runs on the GM");
+  assert.equal(game.user.id, "p1", "the caller is restored");
 });
 
 test("settings: register keeps the default, set and get round trip", async () => {

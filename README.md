@@ -10,9 +10,9 @@ Modules that use it list it under `relationships.requires`, so Foundry installs 
 ## Where logs go
 - `Data/usedtp-logs/<module>/YYYY-MM-DD/HHMMSS-nnn-id.json`, written in batches (every 30 s; errors and reports at once).
 - A GM's browser writes its own entries.
-- A player's browser sends its entries to every GM. One GM writes them: the GM with the lowest user id among GMs running usedtp Logger. A GM whose browser has the logger off is never chosen.
-- With no GM running usedtp Logger online, a player's entries wait in the browser and are sent when one connects.
-- The viewer shows each entry once, even if two GMs wrote it.
+- A player's browser sends its entries to the active GM as a Foundry query. The GM writes them under the user Foundry names as the sender, after checking the module id, level, size (16 KB) and rate (120 a minute per user).
+- With no active GM, a player's entries wait in the browser and are sent when a GM connects. An entry the GM refuses is dropped and shown in the browser console.
+- The viewer shows each entry once, even if it was written twice.
 - Remove old logs by hand from the Data folder. Browsers can't delete files.
 
 ## Settings
@@ -31,6 +31,24 @@ await log.guard("label", async () => { ... }); // logs and shows an error if it 
 log.openReport("error" | "unclear", context);
 ```
 Uncaught errors whose stack points into a registered module's folder are logged automatically.
+
+## GM requests (a player asks the GM to act)
+Use this instead of a module socket whenever the GM does something for a player. A socket message names no sender in Foundry v14, so the GM cannot tell who asked. A query does.
+```js
+// Every client, in init:
+UsedtpLogger.gm.register("my-module", "openDoor", {
+  validate: (data, sender) => typeof data?.wallId === "string" && canOpen(sender, data.wallId), // must return exactly true
+  handler: async (data, sender) => { /* runs on the active GM */ return "opened"; },
+  maxBytes: 16384, limit: 30, perMs: 10000                   // optional, these are the defaults
+});
+// A player:
+const r = await UsedtpLogger.gm.request("my-module", "openDoor", { wallId }, { timeout: 5000 });
+if (!r.ok) log().warn("door not opened", { reason: r.reason });
+```
+- The handler runs only on a GM, for a sender that is a user of this world, with data under `maxBytes`, under `limit` requests per `perMs` per sender, and only when `validate` returns exactly `true`. A throw or any other value means no.
+- Answers: `{ ok: true, value }` or `{ ok: false, reason }`. Reasons: `no-gm`, `timeout`, `unreachable`, `not-gm`, `no-sender`, `too-big`, `rate`, `invalid`, `unknown`, `error`. Nothing throws to the caller.
+- On the active GM a request runs locally with the GM as sender. A handler that throws is logged on the GM.
+- Check rights in `validate` with the sender, for example `doc.canUserModify(sender, "update")`. Never trust a user id in the data.
 
 ## Self-tests (live, inside Foundry)
 Each usedtp module can register live tests. When a module's version changes, the GM's browser runs them once, about 8 seconds after the world loads. The version is read from the installed module.json file, so after files are replaced on the server a browser reload is enough:
@@ -83,7 +101,7 @@ Node tests in other usedtp repos can use this repo's Foundry mock instead of cop
 
 1. In the module's package.json: `"devDependencies": { "usedtp-logger": "github:usedtp/usedtp-logger#<commit sha>" }`, then `npm install`.
 2. In a test: `import { installFoundry, escapeHTML, OWNERSHIP } from "usedtp-logger/test-kit";`
-3. `const env = installFoundry({ users, me, settings, modules })` sets `game`, `ui`, `foundry`, `Hooks`, `CONST`, `CONFIG` and `localStorage`. `env` records uploads, notifications, socket emits, logger calls, document updates and deletes. `env.setUser(id)` switches user, `env.doc(data, { ownership })` makes a document with real permission checks, `env.deliver(channel, data, userId)` hands a socket payload to listeners with its sender.
+3. `const env = installFoundry({ users, me, settings, modules })` sets `game`, `ui`, `foundry`, `Hooks`, `CONST`, `CONFIG` and `localStorage`. `env` records uploads, notifications, socket emits, logger calls, document updates and deletes. `env.setUser(id)` switches user, `env.doc(data, { ownership })` makes a document with real permission checks, `env.deliver(channel, data)` hands a socket payload to listeners with no sender, as Foundry does. `user.query(name, data, { timeout })` runs the `CONFIG.queries` handler with `(data, { user, timeout })`, `user` being the sender; replace `env.query` to fake a timeout or a lost GM.
 4. Failures-only output: `node --test --test-reporter=usedtp-logger/test-reporter tests/*.test.mjs`.
 
 The shared PR check (`.github/workflows/check.yml`) runs `npm install` when package.json lists dependencies.
