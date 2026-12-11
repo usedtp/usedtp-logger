@@ -60,7 +60,9 @@
       "markWontfix": "Won't fix",
       "reopen": "Reopen",
       "showMessage": "Show in chat",
-      "notInLog": "That message is not in the chat log."
+      "notInLog": "That message is not in the chat log.",
+      "loadOlder": "Load older days",
+      "showing": "Showing {shown} of {total}. Filter by module or type to see the rest."
     },
     "selfTest": {
       "auto": {

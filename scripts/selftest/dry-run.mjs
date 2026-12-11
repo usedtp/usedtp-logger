@@ -2,7 +2,7 @@ import { esc } from "../util.mjs";
 import { MODULE_ID, getLogger, runState, suites } from "./env.mjs";
 import { kitSuite } from "./kit-suite.mjs";
 import { saveResult } from "./results.mjs";
-import { checkOnly, checkSteps, counts, notRunList, register, runSuite } from "./runner.mjs";
+import { checkOnly, checkSteps, counts, notRunList, register, requireGM, runSuite } from "./runner.mjs";
 
 export const dryRunDeps = {
   fetch: (url, options) => globalThis.fetch(url, options),
@@ -107,6 +107,9 @@ export async function whisperDryRun(r) {
  * Hooks a branch registers in dryRunSetup stay until the page reloads.
  */
 export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = false, resume = false, layout = false } = {}) {
+  requireGM();
+  // Only usedtp code runs here: the branch's scripts run with this GM's rights (UL-13).
+  if (owner !== "usedtp") throw new Error(`dryRun only loads github.com/usedtp repositories, not ${owner}`);
   if (!repo || !/^[\w.-]+$/.test(String(repo))) throw new Error("dryRun needs { repo }: the GitHub repository name");
   if (!/^[0-9a-f]{40}$/.test(String(sha ?? ""))) throw new Error("dryRun needs { sha }: the full 40-character commit");
   const wanted = checkOnly(only);
@@ -128,6 +131,9 @@ export async function dryRun({ repo, sha, owner = "usedtp", only, steps, upTo = 
     const manifest = await fetchBranch(`${base}module.json`);
     moduleId = manifest?.id ?? repo;
     title = manifest?.title ?? moduleId;
+    if (!game.modules?.get(moduleId)) throw new Error(`${moduleId} is not installed in this world`);
+    if (moduleId !== repo && manifest?.url !== `https://github.com/usedtp/${repo}`)
+      throw new Error(`${repo}@${tag}: module.json id ${moduleId} is not this repo's, and its url is not https://github.com/usedtp/${repo}`);
     const langPath = manifest?.languages?.find(l => l.lang === "en")?.path ?? "lang/en.json";
     undoLang = mergeLang(await fetchBranch(base + langPath, { optional: true }));
     const mod = await importBranch(base, moduleId);

@@ -13,13 +13,16 @@ Modules that use it list it under `relationships.requires`, so Foundry installs 
 - A player's browser sends its entries to the active GM as a Foundry query. The GM writes them under the user Foundry names as the sender, after checking the module id, level, size (16 KB) and rate (120 a minute per user).
 - With no active GM, a player's entries wait in the browser and are sent when a GM connects. An entry the GM refuses is dropped and shown in the browser console.
 - The viewer shows each entry once, even if it was written twice.
+- The viewer reads the last 7 days. **Load older days** reads the rest. It draws 300 entries and says how many more there are; filter to see them.
+- Fixed and Won't fix marks are saved one file per entry in `Data/usedtp-logs/status/`, so two GMs marking at once keep both. The old `report-status.json` is still read, never rewritten.
+- Anything under `Data/` can be fetched by anyone who knows the world's address and the file name. Do not log secrets or personal details.
 - Remove old logs by hand from the Data folder. Browsers can't delete files.
 
 ## Settings
 - **Console detail** (per browser): what shows in F12.
-- **Log info to file** (default on): normal actions.
+- **Log info to file** (default off): normal actions. Warnings, errors and reports are always written.
 - **Log debug to file** (default off): turn on only while chasing a problem.
-- **Log viewer** (GM): filter by module and type, mark Fixed or Won't fix, Export JSON.
+- **Log viewer** (GM): filter by module and type, mark Fixed or Won't fix, Export JSON or text of what is shown.
 - **Error / Unclear** (everyone): send a report for any registered module.
 
 ## For module code

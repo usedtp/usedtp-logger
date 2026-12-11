@@ -63,7 +63,13 @@ export function checkSteps(steps, only, upTo) {
  * { resume: true } skips a feature that already passed for this commit (dry run) or version, and first removes what a
  * lost run left in the world. { layout: true } asks the suite to run the steps a dry run normally leaves out.
  */
+/** Suites change world documents and settings, so only a GM runs them (UL-13). */
+export function requireGM() {
+  if (!game.user?.isGM) throw new Error("only a GM can run self-tests");
+}
+
 export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false } = {}) {
+  requireGM();
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);

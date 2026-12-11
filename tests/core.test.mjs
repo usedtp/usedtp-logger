@@ -1,5 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { installFoundry } from "../test-support/foundry-mock.mjs";
 
@@ -221,4 +222,54 @@ test("entriesToText gives one readable block per entry, with the status, the mes
   assert.equal(core.entriesToText([], {}), "");
   const wf = core.entriesToText([{ id: "e3", t: "2026-12-06T08:00:00.000Z", level: "error", module: "mod-c", msg: "x" }], { e3: { s: "wontfix" } });
   assert.match(wf.split("\n")[0], /won't fix/i);
+});
+
+/* ---------- Item 10 (UL-4): the viewer reads recent days only ---------- */
+
+test("readRecent reads only day folders from the last N days and says whether older ones exist", async () => {
+  setup({ meId: "gmA", gms: ["gmA"] });
+  const today = new Date().toISOString().slice(0, 10);
+  const old = "2020-01-01";
+  const tree = new Map([
+    ["usedtp-logs", { dirs: ["usedtp-logs/mod-a", "usedtp-logs/selftest", "usedtp-logs/status"], files: ["usedtp-logs/report-status.json"] }],
+    ["usedtp-logs/mod-a", { dirs: [`usedtp-logs/mod-a/${old}`, `usedtp-logs/mod-a/${today}`], files: [] }],
+    [`usedtp-logs/mod-a/${old}`, { dirs: [], files: [`usedtp-logs/mod-a/${old}/a.json`] }],
+    [`usedtp-logs/mod-a/${today}`, { dirs: [], files: [`usedtp-logs/mod-a/${today}/b.json`] }]
+  ]);
+  foundry.applications.apps.FilePicker.implementation.browse = async (src, path) => tree.get(path) ?? { dirs: [], files: [] };
+  foundry.utils.getRoute = p => p;
+  globalThis.fetch = async url => ({ ok: true, json: async () => [{ id: url.split("?")[0], t: "x", level: "error", module: "mod-a", msg: "m" }] });
+  const recent = await core.readRecent({ days: 7 });
+  assert.deepEqual(recent.entries.map(e => e._file), [`usedtp-logs/mod-a/${today}/b.json`]);
+  assert.equal(recent.older, true);
+  const all = await core.readRecent({ days: null });
+  assert.equal(all.entries.length, 2);
+  assert.equal(all.older, false);
+});
+
+test("persistInfo is off unless the GM turns it on", () => {
+  const src = readFileSync(new URL("../scripts/main.mjs", import.meta.url), "utf8");
+  const block = src.slice(src.indexOf('"persistInfo"'), src.indexOf('"persistDebug"'));
+  assert.match(block, /default:\s*false/);
+});
+
+/* ---------- Item 10 (UL-15): one status file per entry, so two GMs never overwrite each other ---------- */
+
+test("setStatus writes one small file per entry; readStatus merges them over the old shared file", async () => {
+  setup({ meId: "gmA", gms: ["gmA"] });
+  const files = new Map([["usedtp-logs/report-status.json", { e1: { s: "fixed", v: "1.0.0" }, e2: { s: "wontfix" } }]]);
+  foundry.applications.apps.FilePicker.implementation.upload = async (src, dir, file) => { files.set(`${dir}/${file.name}`, JSON.parse(await file.text())); return {}; };
+  foundry.applications.apps.FilePicker.implementation.browse = async (src, path) => ({
+    dirs: [], files: [...files.keys()].filter(k => k.startsWith(`${path}/`) && !k.slice(path.length + 1).includes("/"))
+  });
+  foundry.utils.getRoute = p => p;
+  globalThis.fetch = async url => { const p = url.split("?")[0]; return files.has(p) ? { ok: true, json: async () => structuredClone(files.get(p)) } : { ok: false }; };
+  await core.setStatus("e3", { s: "fixed", v: "2.0.0" });
+  await core.setStatus("e2", null);
+  const all = await core.setStatus(["e4"], { s: "wontfix" });
+  assert.ok(files.has("usedtp-logs/status/e3.json") && files.has("usedtp-logs/status/e2.json"));
+  assert.deepEqual(Object.keys(all).sort(), ["e1", "e3", "e4"]);
+  assert.equal(all.e3.s, "fixed");
+  assert.deepEqual(files.get("usedtp-logs/report-status.json"), { e1: { s: "fixed", v: "1.0.0" }, e2: { s: "wontfix" } }, "the old shared file is never rewritten");
+  await assert.rejects(core.setStatus("../x", null), /entry id/);
 });

@@ -22,6 +22,10 @@ import { configure as configureGMRequests, registerGMRequest, requestGM, MODULE_
 export const MODULE_ID = "usedtp-logger";
 export const LOG_DIR = "usedtp-logs";
 export const STATUS_FILE = "report-status.json";
+/** One status file per entry id (UL-15): two GMs marking at once never overwrite each other. */
+export const STATUS_DIR = `${LOG_DIR}/status`;
+/** The viewer reads this many days back unless asked for older ones (UL-4). */
+export const RECENT_DAYS = 7;
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40, report: 50 };
 const FLUSH_MS = 30000;
@@ -477,18 +481,44 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
-export async function listLogFiles() {
+const DAY = /(\d{4}-\d{2}-\d{2})\/?$/;
+
+/**
+ * Every log file in a day folder (usedtp-logs/<module>/<YYYY-MM-DD>/). With `since` (YYYY-MM-DD), day folders
+ * before it are not listed; `older` says whether any were skipped.
+ */
+async function scanLogFiles({ since = null } = {}) {
   const root = await browse(LOG_DIR);
+  let older = false;
   const perModule = await mapLimit(root.dirs ?? [], READ_CONCURRENCY, async modDir => {
     const mod = await browse(modDir);
-    const perDay = await mapLimit(mod.dirs ?? [], READ_CONCURRENCY, dayDir => browse(dayDir));
+    const days = (mod.dirs ?? []).filter(d => {
+      const day = DAY.exec(d)?.[1];
+      if (since && day && day < since) { older = true; return false; }
+      return true;
+    });
+    const perDay = await mapLimit(days, READ_CONCURRENCY, dayDir => browse(dayDir));
     return perDay.flatMap(day => (day.files ?? []).filter(f => f.endsWith(".json")));
   });
-  return perModule.flat().sort();
+  return { files: perModule.flat().sort(), older };
+}
+
+export async function listLogFiles() {
+  return (await scanLogFiles()).files;
 }
 
 export async function readAll() {
-  const paths = await listLogFiles();
+  return readFiles(await listLogFiles());
+}
+
+/** Entries from the last `days` days (null: every day), and whether older day folders exist. */
+export async function readRecent({ days = RECENT_DAYS } = {}) {
+  const since = days ? new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10) : null;
+  const { files, older } = await scanLogFiles({ since });
+  return { entries: await readFiles(files), older };
+}
+
+async function readFiles(paths) {
   const lists = await mapLimit(paths, READ_CONCURRENCY, path => readJSON(path));
   const out = [];
   const ids = new Set();
@@ -515,16 +545,26 @@ export function entriesToText(entries, status = {}) {
   }).join("\n\n");
 }
 
+/** Status of every marked entry: the old shared file (read only), then one file per entry over it. */
 export async function readStatus() {
-  return (await readJSON(`${LOG_DIR}/${STATUS_FILE}`)) ?? {};
+  const all = { ...((await readJSON(`${LOG_DIR}/${STATUS_FILE}`)) ?? {}) };
+  const files = ((await browse(STATUS_DIR)).files ?? []).filter(f => f.endsWith(".json"));
+  const recs = await mapLimit(files, READ_CONCURRENCY, path => readJSON(path));
+  for (const r of recs) {
+    if (!r || typeof r.id !== "string") continue;
+    if (r.s) all[r.id] = { s: r.s, ...(r.v ? { v: r.v } : {}), at: r.at };
+    else delete all[r.id];
+  }
+  return all;
 }
 
+const ENTRY_ID = /^[\w-]{1,64}$/;
+
+/** Mark entries Fixed / Won't fix (status { s, v }) or reopen them (null). Writes one file per entry. */
 export async function setStatus(ids, status) {
-  const all = await readStatus();
-  for (const id of [].concat(ids)) {
-    if (status === null) delete all[id];
-    else all[id] = { ...status, at: new Date().toISOString() };
-  }
-  await upload(LOG_DIR, STATUS_FILE, all);
-  return all;
+  const list = [].concat(ids);
+  for (const id of list) if (typeof id !== "string" || !ENTRY_ID.test(id)) throw new Error(`not an entry id: ${id}`);
+  const at = new Date().toISOString();
+  for (const id of list) await upload(STATUS_DIR, `${id}.json`, status ? { id, s: status.s, v: status.v ?? null, at } : { id, s: null, at });
+  return readStatus();
 }
