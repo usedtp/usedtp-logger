@@ -36,6 +36,10 @@ Short facts that save the next session from rediscovering them. One line each: w
 - A warn or info entry on the GM is batched for 30 s; a test that counts written entries must `await core.flush()` first. Errors and reports write at once. (2026-12-11)
 - Logger rate state is per Logger and the registry lives for the whole test file: use a new module id per test. (2026-12-11)
 
+## Logger minimum (1.9.1)
+- `LOGGER_API` in ci/check-module.mjs maps each logger API to the version that added it; CI fails a module whose usedtp-logger minimum is lower. When the logger adds an API, add its line there and in the MIGRATION.md table in the same PR. (2026-12-11)
+- Run against the local clones on Dec 11: only table-rules fails (requires 1.1.2, exports dryRunSetup from 1.3.0). (2026-12-11)
+
 ## Foundry v14: who sent a message (checked 2026-12-11 in @league-of-foundry-developers/foundry-vtt-types 14.370)
 - `game.socket` is a plain socket.io client (client/game.d.mts:58). A module socket listener gets only what the sender emitted; nothing names the sender. A `from` or `userId` in the payload is whatever the sender typed. Never let a GM act on a socket message.
 - `CONFIG.queries` handlers are called as `(queryData, { user, timeout })`, `user` being the User who sent it (client/config.d.mts:1835-1850). Send one with `user.query(name, data, { timeout })` (client/documents/user.d.mts:1233). Names must be prefixed with the module id (config.d.mts:558). Use `UsedtpLogger.gm.register/request` (scripts/gm-request.mjs), which adds GM-only, size, rate and validate checks.

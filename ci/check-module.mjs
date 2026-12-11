@@ -1,6 +1,7 @@
-// Checks a usedtp module repo before merge: module.json fields, listed files, CHANGELOG entry, version order.
+// Checks a usedtp module repo before merge: module.json fields, listed files, CHANGELOG entry, version order, the
+// usedtp-logger minimum against the logger APIs the code calls, and the shipped adapter.
 // Use: node ci/check-module.mjs [repo dir]   (exit 1 and one line per problem when something is wrong)
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -23,6 +24,47 @@ function checkAdapter(dir, m) {
   return ["scripts/diag.mjs differs from usedtp-logger templates/diag.mjs; copy the template and change only MODULE_ID and TITLE"];
 }
 
+/**
+ * Logger APIs and the logger version that added them. A module that calls one must require at least that version,
+ * or an older logger passes Foundry's dependency check and fails at runtime (UL-12). Add a line when the API grows.
+ */
+export const LOGGER_API = [
+  ["dryRunSetup()", "1.3.0", /\bdryRunSetup\s*\(/],
+  ["t.feature()", "1.4.0", /\.feature\(\s*["'`]/],
+  ["t.notRun()", "1.5.0", /\.notRun\(/],
+  ["t.afterFeature", "1.5.0", /\.afterFeature\s*=/],
+  ["UsedtpLogger.gm.register/request", "1.8.0", /\.gm\.(register|request)\(/],
+  ["selfTest.isSandbox()", "1.8.1", /\.isSandbox\(/],
+  ["forModule() (the shipped adapter)", "1.9.0", /\.forModule\b/],
+  ["guard() options", "1.9.0", /\.guard\([^;]*?\{\s*(fallback|notify|rethrow)\s*:/s]
+];
+
+function sources(dir) {
+  const out = [];
+  const walk = d => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.m?js$/.test(e.name)) out.push(readFileSync(p, "utf8"));
+    }
+  };
+  if (existsSync(join(dir, "scripts"))) walk(join(dir, "scripts"));
+  return out;
+}
+
+function checkLoggerMinimum(dir, m) {
+  const req = (m.relationships?.requires ?? []).find(r => r.id === "usedtp-logger");
+  if (!req) return [];
+  const min = req.compatibility?.minimum ?? "0.0.0";
+  if (!SEMVER.test(min)) return [`module.json usedtp-logger minimum "${min}" must look like 1.2.3`];
+  const code = sources(dir).join("\n");
+  const used = LOGGER_API.filter(([, , re]) => re.test(code));
+  const need = used.reduce((v, [, since]) => (cmp(since, v) > 0 ? since : v), "0.0.0");
+  if (cmp(need, min) <= 0) return [];
+  const newer = used.filter(([, since]) => cmp(since, min) > 0).map(([name, since]) => `${name} (${since})`);
+  return [`module.json requires usedtp-logger ${min} but the code uses ${newer.join(", ")}; set its minimum to ${need}`];
+}
+
 export function checkModule(dir, { tags } = {}) {
   const errs = [];
   let m;
@@ -40,7 +82,7 @@ export function checkModule(dir, { tags } = {}) {
     if (!r.id) errs.push(`module.json relationships.requires[${i}].id is missing`);
     if (r.type === "module" && !r.manifest) errs.push(`module.json relationships.requires[${i}].manifest is missing`);
   });
-  errs.push(...checkAdapter(dir, m));
+  errs.push(...checkAdapter(dir, m), ...checkLoggerMinimum(dir, m));
   if (versionOk) {
     const log = existsSync(join(dir, "CHANGELOG.md")) ? readFileSync(join(dir, "CHANGELOG.md"), "utf8") : null;
     if (log === null) errs.push("CHANGELOG.md is missing");
