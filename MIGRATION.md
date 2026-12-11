@@ -28,10 +28,24 @@ Add under `relationships`:
     "id": "usedtp-logger",
     "type": "module",
     "manifest": "https://github.com/usedtp/usedtp-logger/releases/latest/download/module.json",
-    "compatibility": { "minimum": "1.0.0" }
+    "compatibility": { "minimum": "1.9.0" }
   }
 ]
 ```
+
+- `minimum` is the logger version that added the newest logger API the module calls. With the shipped adapter that is at least 1.9.0. Raise it when the module starts calling something newer:
+
+| Logger API | Added in |
+|---|---|
+| `dryRunSetup()` exported from `scripts/selftest.mjs` (shared dry run) | 1.3.0 |
+| `t.feature()` | 1.4.0 |
+| `t.notRun()`, `t.afterFeature` | 1.5.0 |
+| dry run `steps` / `upTo` | 1.6.0 |
+| `UsedtpLogger.gm.register` / `request` | 1.8.0 |
+| `UsedtpLogger.selfTest.isSandbox()` | 1.8.1 |
+| `forModule()` (the adapter), `guard()` options, `trace()` | 1.9.0 |
+
+- CI (`ci/check-module.mjs`) fails a module whose minimum is below an API its code calls and says which minimum to set.
 
 - Keep `"socket": true` only if the module still uses its own socket for something other than reports.
 - Bump the minor version, e.g. 1.5.1 to 1.6.0.
@@ -101,9 +115,9 @@ Uncaught errors whose stack contains `modules/<module-id>/` are logged automatic
 2. Add `scripts/diag.mjs`. Replace every old call with it.
 3. Delete what is listed in section 4. Delete lang keys that are no longer used.
 4. `grep -rn "console\." scripts` should only find lines in `diag.mjs`.
-5. Run the module's tests, then `node --check` on every script.
+5. Run the module's tests, then `node ci/check-module.mjs` from the usedtp-logger repo on the module (CI runs both on every PR).
 6. In Foundry:
    - Turn on the module. It should list usedtp Logger as required.
    - Make the module log an error: GM Settings > usedtp Logger > Open logs should show it under the module's name.
    - As a player with no GM online, send a report. Log a GM in: the report should arrive.
-7. Release: zip with module.json at the root. Upload `module.json` and `module.zip` to the GitHub release.
+7. Release: bump the version, add its CHANGELOG entry and merge the PR. The release workflow builds the zip, the manifest and the GitHub release. Do not zip or upload by hand.

@@ -59,3 +59,27 @@ test("the version may not be below the newest tag", () => {
 test("a Keep a Changelog heading counts", () => {
   assert.deepEqual(checkModule(repo({ changelog: "# Changelog\n\n## [1.2.0] - 2026-11-29\n### Fixed\n" }), { tags: [] }), []);
 });
+
+// Item 9 (UL-12): the logger minimum must cover every logger API the module calls.
+function withScript(code, minimum) {
+  const dir = repo({ manifest: { relationships: { requires: [{ id: "usedtp-logger", type: "module", manifest: "https://x/module.json", compatibility: { minimum } }] } } });
+  mkdirSync(join(dir, "scripts/sub"), { recursive: true });
+  writeFileSync(join(dir, "scripts/sub/selftest.mjs"), code);
+  return dir;
+}
+
+test("a logger API newer than the required minimum fails, naming the minimum to set", () => {
+  const errs = checkModule(withScript("export function dryRunSetup() {}\nawait t.feature(\"a\", f);\nt.notRun('x');\nUsedtpLogger.gm.request(id, 'n', d);", "1.0.0"), { tags: [] });
+  assert.equal(errs.length, 1, errs.join("; "));
+  assert.match(errs[0], /minimum to 1\.8\.0/);
+  assert.match(errs[0], /UsedtpLogger\.gm\.register\/request \(1\.8\.0\)/);
+  assert.deepEqual(checkModule(withScript("UsedtpLogger.gm.request(id, 'n', d);", "1.8.0"), { tags: [] }), []);
+  assert.match(checkModule(withScript("if (UsedtpLogger.selfTest.isSandbox(scene)) return;", "1.8.0"), { tags: [] })[0], /1\.8\.1/);
+  assert.match(checkModule(withScript("await log().guard('x', fn, { fallback: [] });", "1.8.1"), { tags: [] })[0], /1\.9\.0/);
+});
+
+test("a module that does not require the logger is not checked for logger APIs", () => {
+  const dir = repo({ manifest: { relationships: {} } });
+  writeFileSync(join(dir, "scripts/main.mjs"), "UsedtpLogger.forModule('x');");
+  assert.deepEqual(checkModule(dir, { tags: [] }), []);
+});
