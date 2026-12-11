@@ -1,8 +1,10 @@
-import { MODULE_ID, readAll, readStatus, setStatus, flush, entriesToText } from "./core.mjs";
+import { MODULE_ID, RECENT_DAYS, readRecent, readStatus, setStatus, flush, entriesToText } from "./core.mjs";
 
 /** GM window: every logged warning, error and report from all usedtp modules. */
 const { ApplicationV2 } = foundry.applications.api;
 const loc = key => game.i18n.localize(`USEDTPLOG.viewer.${key}`);
+/** Entries drawn at once; the rest are counted (UL-4). */
+const SHOWN = 300;
 
 function el(tag, cls, text) {
   const node = document.createElement(tag);
@@ -44,13 +46,18 @@ export class LogViewer extends ApplicationV2 {
   kind = "problems";
   showClosed = false;
   error = null;
+  /** Days read back; null reads every day folder. Older day folders exist when `older` is true. */
+  days = RECENT_DAYS;
+  older = false;
 
   async load() {
     this.error = null;
     try {
       await flush();
       const byId = new Map();
-      for (const e of await readAll()) byId.set(e.id ?? `${e.t}|${e.msg}`, e);
+      const { entries, older } = await readRecent({ days: this.days });
+      this.older = older;
+      for (const e of entries) byId.set(e.id ?? `${e.t}|${e.msg}`, e);
       this.entries = [...byId.values()].sort((a, b) => String(b.t).localeCompare(String(a.t)));
       this.status = await readStatus();
     } catch (err) {
@@ -129,7 +136,9 @@ export class LogViewer extends ApplicationV2 {
     }
     const list = this.filtered();
     if (!list.length) root.append(el("p", "ul-empty", loc("empty")));
-    for (const e of list.slice(0, 300)) root.append(this.card(e));
+    for (const e of list.slice(0, SHOWN)) root.append(this.card(e));
+    if (list.length > SHOWN) root.append(el("p", "ul-more", game.i18n.format("USEDTPLOG.viewer.showing", { shown: SHOWN, total: list.length })));
+    if (this.older) root.append(button(loc("loadOlder"), async () => { this.days = null; this.entries = null; await this.render(); }));
     return root;
   }
 

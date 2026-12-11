@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0
+- Viewer: reads the last 7 days instead of every log file ever written. A **Load older days** button reads the rest. When more than 300 entries match, it says how many it is not drawing. Export text saves the entries shown.
+- **Log info to file** now defaults to off for new worlds. Warnings, errors and reports are always written. A world that set it keeps its setting.
+- Fixed and Won't fix marks are saved one file per entry (`usedtp-logs/status/<id>.json`). Two GMs marking at once no longer lose one change. Marks in the old `report-status.json` still count.
+- Self-test: `dryRun` only loads repositories under github.com/usedtp, refuses a branch whose module is not installed, and refuses a module.json whose id is not the repo's unless its url names the repo. Running a suite or a dry run needs a GM.
+- Viewer tests now click buttons on a small DOM instead of matching source text.
+
 ## 1.9.0
 - Adapter shipped: `templates/diag.mjs`. Modules copy it as `scripts/diag.mjs` and change only the id and title. Its fallback report now says `"not-saved"` instead of claiming it was queued. CI fails a module whose `diag.mjs` differs from the template once it requires logger 1.9.0 or later.
 - `UsedtpLogger.forModule(id, { title })`: the module's logger, registered on first call. The adapter calls it.

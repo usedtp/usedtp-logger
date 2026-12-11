@@ -156,3 +156,40 @@ test("split: no file under scripts/selftest/ imports core.mjs (only the entry do
   const dir = new URL("../scripts/selftest/", import.meta.url);
   for (const f of readdirSync(dir)) assert.doesNotMatch(readFileSync(new URL(f, dir), "utf8"), /(\bfrom|\bimport\s*\()\s*["'][^"']*core\.mjs/, f);
 });
+
+/* ---- Item 10 (UL-9): dryRun runs only usedtp repos of installed modules, and only for a GM ---- */
+
+test("dryRun refuses another GitHub owner before fetching anything", async () => {
+  let fetched = 0;
+  selfTest.dryRunDeps.fetch = async () => { fetched++; return { ok: false }; };
+  await assert.rejects(selfTest.dryRun({ repo: "mod-x", sha: SHA, owner: "someone" }), /usedtp/);
+  assert.equal(fetched, 0);
+});
+
+test("dryRun refuses a branch whose module is not installed or is not that repo's", async () => {
+  const realGet = game.modules.get;
+  game.modules.get = id => (id === "not-installed" ? undefined : realGet(id));
+  selfTest.dryRunDeps.importModule = async () => { throw new Error("must not import"); };
+  try {
+    fakeBranch({ "module.json": { id: "not-installed", title: "N" } });
+    let r = await selfTest.dryRun({ repo: "mod-n", sha: SHA });
+    assert.match(r.steps[0].error, /not installed/);
+    fakeBranch({ "module.json": { id: "mod-other", title: "O", url: "https://github.com/usedtp/elsewhere" } });
+    r = await selfTest.dryRun({ repo: "mod-n", sha: SHA });
+    assert.match(r.steps[0].error, /mod-n/);
+    fakeBranch({ "module.json": { id: "mod-other", title: "O", url: "https://github.com/usedtp/mod-n" } });
+    selfTest.dryRunDeps.importModule = async () => ({ dryRunSetup: () => ({ suite: async t => { await t.step("ok", async () => t.ok(true)); } }) });
+    r = await selfTest.dryRun({ repo: "mod-n", sha: SHA });
+    assert.equal(r.passed, 1, "id differs from the repo but its url names the repo (wall_toggle)");
+  } finally { game.modules.get = realGet; }
+});
+
+test("only a GM can run suites or a dry run", async () => {
+  const gmUser = game.user;
+  game.user = { id: "p1", name: "Player", isGM: false };
+  try {
+    selfTest.register("mod-gate", async t => { await t.step("ok", async () => t.ok(true)); });
+    await assert.rejects(selfTest.runSuite("mod-gate"), /GM/);
+    await assert.rejects(selfTest.dryRun({ repo: "mod-gate", sha: SHA }), /GM/);
+  } finally { game.user = gmUser; }
+});
