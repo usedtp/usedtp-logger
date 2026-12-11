@@ -48,6 +48,8 @@ jobs:
           cp "$CI_DIR/ci/eslint.config.mjs" "$RUNNER_TEMP/lint/"
           dirs=""; for d in scripts tests; do [ -d "$d" ] && dirs="$dirs $d"; done
           "$RUNNER_TEMP/lint/node_modules/.bin/eslint" --no-warn-ignored -c "$RUNNER_TEMP/lint/eslint.config.mjs" $dirs
+      - name: Install test dependencies
+        run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
       - name: Tests
         run: npm test
       - name: module.json and CHANGELOG
