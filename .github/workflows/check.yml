@@ -44,6 +44,9 @@ jobs:
       - name: Install test dependencies
         run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
       - name: Tests
-        run: node "$CI_DIR/ci/check.mjs" --only tests
+        run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only tests
       - name: module.json and CHANGELOG
         run: node "$CI_DIR/ci/check.mjs" --only module
+      # Only in a repo that commits coverage-baseline.json; reads what the Tests step wrote.
+      - name: Coverage floor
+        run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only coverage

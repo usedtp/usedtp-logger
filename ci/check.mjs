@@ -1,18 +1,20 @@
 // Runs what CI runs (.github/workflows/check.yml), in a usedtp module repo, and prints only problems.
-//   npm run check                      all steps: syntax, lint, tests, module
+//   npm run check                      all steps: syntax, lint, tests, module, coverage
+//                                      (coverage only in a repo with coverage-baseline.json; see ci/coverage.mjs)
 //   node ci/check.mjs --only lint      one step (CI calls each step this way, so local and CI never differ)
 //   node ci/check.mjs --dir ../other   another repo
 // In a module repo: "check": "node node_modules/usedtp-logger/ci/check.mjs" in package.json scripts.
 // Lint tools are installed once into LINT_DIR (default: <tmp>/usedtp-lint-<versions>); set USEDTP_LINT_DIR to move it.
-import { readdirSync, readFileSync, existsSync, copyFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync, copyFileSync, statSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { BASELINE, coverage as coverageCheck } from "./coverage.mjs";
 
 /** Lint tool versions. CI and local runs both install exactly these. */
 export const LINT_PACKAGES = ["eslint@9.39.1", "@eslint/js@9.39.1", "globals@17.15.0"];
-export const STEPS = ["syntax", "lint", "tests", "module"];
+export const STEPS = ["syntax", "lint", "tests", "module", "coverage"];
 const CI_DIR = fileURLToPath(new URL(".", import.meta.url));
 const SOURCE_DIRS = ["scripts", "tests", "test-support", "ci"];
 const LINT_DIRS = ["scripts", "tests"];
@@ -67,14 +69,34 @@ function tests(dir) {
   if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length && !existsSync(join(dir, "node_modules"))) {
     return { ok: false, out: "node_modules is missing: run npm install first" };
   }
-  return run("npm", ["test", "--silent"], { cwd: dir, shell: process.platform === "win32" });
+  // With a coverage baseline, the tests write V8 coverage for the coverage step (USEDTP_COVERAGE_DIR in CI).
+  // NODE_TEST_CONTEXT is set when this runs inside node --test; passed on, the repo's own test run reports to
+  // the outer runner and exits 0 even when its tests fail.
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+  if (existsSync(join(dir, BASELINE))) {
+    covDir = process.env.USEDTP_COVERAGE_DIR ?? mkdtempSync(join(tmpdir(), "usedtp-cov-"));
+    rmSync(covDir, { recursive: true, force: true });
+    mkdirSync(covDir, { recursive: true });
+    env.NODE_V8_COVERAGE = covDir;
+  }
+  const r = run("npm", ["test", "--silent"], { cwd: dir, env, shell: process.platform === "win32" });
+  testsFailed = !r.ok;
+  return r;
+}
+let covDir = process.env.USEDTP_COVERAGE_DIR;
+let testsFailed = false;
+
+function coverage(dir) {
+  if (testsFailed) return { ok: false, out: "not measured: the tests failed" };
+  const r = coverageCheck(dir, { coverageDir: covDir });
+  return { ok: r.ok, out: r.problems.join("\n"), ...(r.skipped ? { skipped: true } : {}) };
 }
 
 function module(dir) {
   return run(process.execPath, [join(CI_DIR, "check-module.mjs"), dir]);
 }
 
-const RUN = { syntax, lint, tests, module };
+const RUN = { syntax, lint, tests, module, coverage };
 
 /** Runs the steps and returns [{ step, ok, out }]. */
 export function check(dir, steps = STEPS) {
@@ -90,6 +112,6 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const results = check(dir, only ? [only] : STEPS);
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`FAIL ${r.step}\n${r.out.split("\n").map(l => `  ${l}`).join("\n")}`);
-  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step).join(", ")}`);
+  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? " (off: no coverage-baseline.json)" : "")).join(", ")}`);
   process.exit(failed.length ? 1 : 0);
 }
