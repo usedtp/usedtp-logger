@@ -1,0 +1,54 @@
+# Checks every pull request: node --check, lint, tests, module.json and CHANGELOG.
+# Other usedtp repos call this file instead of copying it:
+#   jobs:
+#     check:
+#       uses: usedtp/usedtp-logger/.github/workflows/check.yml@<commit sha>
+#       with: { ci-ref: <same commit sha> }
+name: Check
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Commit of usedtp/usedtp-logger whose ci/ scripts to use.
+        type: string
+        default: main
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Get shared CI scripts
+        if: github.repository != 'usedtp/usedtp-logger'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: usedtp/usedtp-logger
+          ref: ${{ inputs.ci-ref }}
+          path: .usedtp-ci
+      - name: Point at CI scripts
+        run: echo "CI_DIR=${{ github.repository == 'usedtp/usedtp-logger' && '.' || '.usedtp-ci' }}" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Syntax
+        run: |
+          for d in scripts tests test-support ci; do
+            [ -d "$d" ] || continue
+            find "$d" -name '*.mjs' -o -name '*.js' | while read -r f; do node --check "$f" || exit 1; done
+          done
+      - name: Lint
+        run: |
+          npm install --silent --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/lint" eslint@9.39.1 @eslint/js@9.39.1
+          cp "$CI_DIR/ci/eslint.config.mjs" "$RUNNER_TEMP/lint/"
+          dirs=""; for d in scripts tests; do [ -d "$d" ] && dirs="$dirs $d"; done
+          "$RUNNER_TEMP/lint/node_modules/.bin/eslint" --no-warn-ignored -c "$RUNNER_TEMP/lint/eslint.config.mjs" $dirs
+      - name: Tests
+        run: npm test
+      - name: module.json and CHANGELOG
+        run: node "$CI_DIR/ci/check-module.mjs" .
