@@ -1,0 +1,217 @@
+import { esc } from "../util.mjs";
+import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, getLogger, notRunOf, passedCount, sandboxActors, setting, runState, suites, sweepSandboxCards, wait } from "./env.mjs";
+import { TestContext, overrideDiceEntry } from "./kit.mjs";
+import { loadParts, saveResult, sweepRuns, watchRedWarnings } from "./results.mjs";
+
+
+export function registerSettings() {
+  game.settings.register(MODULE_ID, "selfTestAuto", {
+    name: "USEDTPLOG.selfTest.auto.name", hint: "USEDTPLOG.selfTest.auto.hint",
+    scope: "world", config: true, type: Boolean, default: true
+  });
+  game.settings.register(MODULE_ID, "selfTestState", { scope: "world", config: false, type: Object, default: {} });
+  game.settings.register(MODULE_ID, "selfTestLock", { scope: "world", config: false, type: Object, default: {} });
+}
+
+/** Register a module's live test suite. */
+export function register(moduleId, suite, { title } = {}) {
+  if (typeof suite !== "function") throw new Error(`${moduleId}: self-test suite must be a function`);
+  suites.set(moduleId, { suite, title: title ?? game.modules?.get(moduleId)?.title ?? moduleId });
+}
+
+export const registeredSuites = () => [...suites.keys()];
+
+export async function installedVersion(moduleId) {
+  const loaded = game.modules?.get(moduleId)?.version ?? "?";
+  try {
+    const res = await fetch(`/modules/${moduleId}/module.json`, { cache: "no-store" });
+    if (!res.ok) return loaded;
+    return (await res.json())?.version ?? loaded;
+  } catch (err) {
+    return loaded;
+  }
+}
+
+/* ---------- Result files (B57): read by Claude over SSH, so no screenshot is needed ---------- */
+export function checkOnly(only) {
+  if (only === undefined || only === null) return null;
+  if (!Array.isArray(only) || !only.length || only.some(id => typeof id !== "string" || !id)) throw new Error("only must be a non-empty list of feature ids, such as [\"bar\"]");
+  return [...only];
+}
+
+/**
+ * `steps` is null (every step) or a list of step names, each alone or { name, upTo: true, feature? }. upTo for the whole
+ * call makes every entry an upTo entry.
+ */
+export function checkSteps(steps, only, upTo) {
+  if (steps === undefined || steps === null) return null;
+  if (!only) throw new Error("steps needs only: the features that hold the steps");
+  const list = Array.isArray(steps) ? steps.map(s => (typeof s === "string" ? { name: s } : s)) : [];
+  if (!list.length || list.some(e => typeof e?.name !== "string" || !e.name)) throw new Error("steps must be a non-empty list of step names");
+  return list.map(e => ({ name: e.name, upTo: !!(upTo || e.upTo), feature: e.feature ?? null }));
+}
+
+/** The asked list as kept in a part: two runs resume each other only when it is the same. */
+
+/**
+ * Run one suite now. Returns its summary, also saved to Data/usedtp-logs/selftest/.
+ * A dry run passes { tag: "<short commit>" }: the file is named by the tag and marked "dry-run".
+ * { only: ["<feature>"] } runs the setup steps and those features (t.feature); an id the suite never reaches fails the run.
+ * { only, steps: ["<step name>"] } runs the setup steps and only those steps of those features; { upTo: true } (or
+ * { name, upTo: true } for one entry) runs the feature from its start up to the named step. A name no step has fails.
+ * { resume: true } skips a feature that already passed for this commit (dry run) or version, and first removes what a
+ * lost run left in the world. { layout: true } asks the suite to run the steps a dry run normally leaves out.
+ */
+export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false } = {}) {
+  const entry = suites.get(moduleId);
+  if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
+  const log = getLogger(moduleId);
+  const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
+  const version = await installedVersion(moduleId);
+  const wanted = checkOnly(only);
+  const asked = checkSteps(steps, wanted, upTo);
+  const t = new TestContext(moduleId, { layout: !!layout });
+  t.only = wanted;
+  t.stepList = asked;
+  t.waiting = (asked ?? []).filter(e => e.upTo);
+  const stepsNotFound = [];
+  t.resume = !!resume;
+  const kind = tag ? "dry-run" : "installed";
+  t.parts = await loadParts({ moduleId, runId: t.runId, version, sha: tag ? sha ?? tag : null, kind, tag: tag ?? null });
+  t.saved = { ...t.parts.parts };
+  // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
+  const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
+  const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
+  const hook = Hooks.on("createChatMessage", m => {
+    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) t.messages.add(m.id);
+  });
+  const stampCard = Hooks.on("preCreateChatMessage", m => {
+    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) m.updateSource?.({ [`flags.${FLAG_SCOPE}.run`]: t.runId });
+  });
+  sweepSandboxCards();
+  runState.activeSuites++;
+  const watch = watchRedWarnings(() => t.current ?? null);
+  const restoreDice = await overrideDiceEntry();
+  try {
+    // v14 messageMode uses "gm"; the older rollMode used "gmroll".
+    if (modeKey) await game.settings.set("core", modeKey, modeKey === "messageMode" ? "gm" : "gmroll");
+    if (t.resume) await sweepRuns(t.runId);
+    await entry.suite(t);
+    for (const id of t.skipped ? [] : wanted ?? []) {
+      if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, feature: null, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
+    }
+    for (const name of new Set(t.skipped ? [] : (asked ?? []).map(e => e.name))) {
+      if (t.found.has(name)) continue;
+      stepsNotFound.push(name);
+      t.steps.push({ name: `step not found: ${name}`, feature: null, pass: false, error: `no step of ${wanted.join(", ")} is named "${name}"` });
+    }
+  } catch (err) {
+    t.steps.push({ name: "suite setup", feature: null, pass: false, error: err?.message ?? String(err), stack: err?.stack });
+  } finally {
+    await t.cleanup();
+    Hooks.off("createChatMessage", hook);
+    Hooks.off("preCreateChatMessage", stampCard);
+    // Cards that arrived while cleanup was already past its message step.
+    await t.removeMessages();
+    runState.activeSuites--;
+    await restoreDice();
+    if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
+    watch.stop();
+  }
+  const failed = t.steps.filter(s => s.pass === false);
+  const notRunSteps = [...notRunOf(t.steps), ...t.resumedNotRun];
+  const summary = {
+    moduleId, title: entry.title, version, loadedVersion, kind, tag: tag ?? null, at: new Date().toISOString(),
+    only: wanted, features: t.features, resumed: t.resumed, stepsNotFound, stepCount: t.steps.length, passed: passedCount(t.steps), failed: failed.length,
+    notRun: notRunSteps.length, notRunSteps, skipped: t.skipped,
+    steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
+  };
+  try { await saveResult(summary); } catch (err) { await log.error("self-test result not saved", err, { moduleId, version, tag }); }
+  for (const s of failed) await log.error(`self-test failed: ${s.name}`, new Error(s.error), { version, step: s.name });
+  await log.info(`self-test ${t.skipped ? "skipped" : failed.length ? "failed" : "passed"}`, summary);
+  return summary;
+}
+
+/** Run every suite whose module version has not been tested yet (or all, with force). */
+export async function runPending({ force = false } = {}) {
+  // During a dry run the branch suite is registered under the module id: never store its result as the installed one.
+  if (runState.running || runState.dryRunning || !game.user?.isGM) return [];
+  const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
+  const ids = [...suites.keys()];
+  const versions = await Promise.all(ids.map(id => installedVersion(id)));
+  const pending = ids.filter((id, i) => force || state[id]?.version !== versions[i]);
+  if (!pending.length) return [];
+  // Set before the claim, so a second call in this browser cannot release the lock under a run in progress.
+  runState.running = true;
+  const results = [];
+  try {
+    if (!(await claimRun())) {
+      getLogger(MODULE_ID).warn("self-test run skipped: another browser holds the self-test lock", { pending, lock: setting("selfTestLock", {}) });
+      return results;
+    }
+    ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.running", { count: pending.length }));
+    for (const id of pending) {
+      const r = await runSuite(id);
+      results.push(r);
+      // A skipped suite is not marked as tested, so it runs again on the next load.
+      if (!r.skipped) {
+        state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed, notRun: r.notRun };
+        await game.settings.set(MODULE_ID, "selfTestState", state);
+      }
+    }
+    await whisperSummary(results);
+  } finally {
+    await releaseRun();
+    runState.running = false;
+  }
+  return results;
+}
+
+/** Only one browser runs the suites, even with two GM tabs open. */
+export async function claimRun() {
+  const lock = setting("selfTestLock", {}) ?? {};
+  if (lock.client && lock.client !== CLIENT && Date.now() - (lock.at ?? 0) < 10 * 60 * 1000) return false;
+  await game.settings.set(MODULE_ID, "selfTestLock", { client: CLIENT, at: Date.now() });
+  await wait(LOCK_MS);
+  return (setting("selfTestLock", {}) ?? {}).client === CLIENT;
+}
+
+/** Free the lock after a run, so a reload soon afterwards can run again. Another browser's lock is left alone. */
+export async function releaseRun() {
+  if ((setting("selfTestLock", {}) ?? {}).client !== CLIENT) return;
+  try {
+    await game.settings.set(MODULE_ID, "selfTestLock", {});
+  } catch (err) {
+    await getLogger(MODULE_ID).error("self-test lock not released", err);
+  }
+}
+
+
+export const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun ?? 0} not run`;
+/** Each step that did not run, with why. */
+export const notRunList = r => (r.notRunSteps ?? []).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`).join("");
+
+export async function whisperSummary(results) {
+  const rows = results.map(r => {
+    const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
+    const fails = r.steps.filter(s => s.pass === false).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
+    const rows = fails + notRunList(r);
+    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
+  }).join("");
+  await ChatMessage.implementation.create({
+    content: `<b>usedtp self-test</b><ul>${rows}</ul>`,
+    whisper: game.users.filter(u => u.isGM).map(u => u.id),
+    speaker: { alias: "usedtp self-test" }
+  });
+  const anyFailed = results.some(r => r.failed);
+  ui.notifications?.[anyFailed ? "error" : "info"](game.i18n.localize(anyFailed ? "USEDTPLOG.selfTest.someFailed" : "USEDTPLOG.selfTest.allPassed"));
+}
+
+/* ---------- Shared dry run (B55): one call runs any module's self-test from a pushed commit ---------- */
+
+/** What dryRun fetches and imports. Node tests replace these. */
+export function scheduleAutoRun() {
+  if (!game.user?.isActiveGM || !setting("selfTestAuto", true)) return;
+  setTimeout(() => runPending().catch(err => getLogger(MODULE_ID).error("self-test run failed", err)), AUTO_DELAY_MS);
+}
+

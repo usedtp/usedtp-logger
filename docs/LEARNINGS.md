@@ -19,3 +19,9 @@ Short facts that save the next session from rediscovering them. One line each: w
 ## Test kit (test-support/foundry-mock.mjs, import "usedtp-logger/test-kit")
 - In Foundry, `ui.notifications.info/warn/error` call `this.notify`. The self-test wraps `notify` to catch red warnings, so a mock whose warn does not call notify hides them. The kit routes them through notify. (2026-12-11, two selftest tests failed until fixed)
 - The kit's `i18n.format` returns the key only, like the old mocks, so tests compare plain keys. (2026-12-11)
+
+## Code layout (1.7.2)
+- Self-test code: `scripts/selftest/` env, kit, runner, results, dry-run, kit-suite. Read only the part an item needs. `scripts/selftest.mjs` is the entry and the only self-test file that imports core.mjs; a test fails if a part imports core. Reason: a logger dry run rewrites only the entry's imports (core to the installed copy, the rest to jsDelivr), so a part importing core would load the branch core and split the log. (2026-12-11)
+- Shared mutable runner state is `runState` in env.mjs. A local `const state` in runPending shadowed an imported `state` and broke 15 tests; do not name imports after common locals. (2026-12-11)
+- After moving code between files, run eslint with no-undef on and Foundry globals declared to list every missing import. (2026-12-11)
+- Self-test Node tests are split by area into tests/selftest-*.test.mjs with setup in tests/helpers/selftest-env.mjs. Each file runs in its own process, in parallel: npm test 8 s to 5 s. (2026-12-11)
