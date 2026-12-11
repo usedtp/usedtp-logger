@@ -53,16 +53,18 @@ if (!r.ok) log().warn("door not opened", { reason: r.reason });
 ## Self-tests (live, inside Foundry)
 Each usedtp module can register live tests. When a module's version changes, the GM's browser runs them once, about 8 seconds after the world loads. The version is read from the installed module.json file, so after files are replaced on the server a browser reload is enough:
 - A hidden scene, actors and combat are made in a "usedtp self-test" folder, then removed. Your view returns to your scene.
-- Test chat cards are GM-only and removed afterwards.
+- Test chat cards are GM-only and removed afterwards. Only cards spoken by a sandbox actor count as test cards, so the GM's own rolls and messages during a run are never touched. A suite that posts a card with no sandbox speaker passes it to `t.track(card)`.
 - Failures show in usedtp Logs under the module's name. A summary is whispered to the GM.
 - Each run also saves its result to `Data/usedtp-logs/selftest/<module>-<version>-<time>.json` and `<module>-latest.json`: every step, pass or fail, the step count, and red warnings with the copy that raised them. A dry run (`runSuite(id, { tag: "<commit>" })`) is named by the commit.
 - Dry run before a release, from a GM macro or console: `UsedtpLogger.selfTest.dryRun({ repo: "<repo>", sha: "<full commit>" })`. It loads the module from that commit, adds its English strings, runs its suite, saves the result under the short commit, whispers it to the GM, and puts the installed suite back. The module's `scripts/selftest.mjs` exports `dryRunSetup()`, returning `{ suite, title?, runner?, cleanup? }`. Hooks registered by `dryRunSetup` stay until the page reloads. A suite marks features with `await t.feature("<id>", async () => { ... })`; add `only: ["<id>"]` to run those alone (setup steps outside any feature always run).
-- Resume: `dryRun({ ..., resume: true })` skips a feature that already passed for the same commit (version for an installed copy), saved in `<module>-parts.json` after each feature, and first deletes what a lost run left (documents flagged `usedtp-logger.run`; nothing else). Results list them under `resumed`. The installed run never resumes.
+- Resume: `dryRun({ ..., resume: true })` skips a feature that already passed for the same commit (version for an installed copy), saved in `<module>-parts.json` after each feature, and first deletes what a lost run left: documents flagged `usedtp-logger.run` that are also in the sandbox (the self-test folder, or on or about something there), owned by no player, and, for cards, written by a GM. Nothing else. Results list them under `resumed`. The installed run never resumes.
 - Single steps: `dryRun({ ..., only: ["<feature>"], steps: ["<step name>"] })` runs the setup steps and those steps. `upTo: true`, or an entry `{ name, upTo: true, feature? }`, runs the feature from its start up to that step. An unknown name fails the run (`stepsNotFound`). The saved part is `<feature>@steps`, never the feature's own.
 - Not run: `t.notRun("reason")` inside a step records it as not run, with the reason, never as passed. `dryRun({ ..., layout: true })` sets `t.layout` for steps a dry run normally leaves out.
 - Left behind: set `t.afterFeature = async id => ["difference", ...]`; a non-empty list fails the step "left behind: <id>".
 - A suite that skips itself (for example, because a needed module is off) runs again on the next load.
-- Only one browser runs the tests at a time. The lock is released when the run ends. If the page is reloaded during a run, the lock expires after 10 minutes.
+- Only one browser runs the tests at a time. The lock is released when the run ends.
+- A run turns off manual dice entry and sets the message mode to GM only in this browser. Each old value is noted in this browser's storage first. If the tab is closed or reloaded mid-run, the next load puts the values back and frees the lock (`UsedtpLogger.selfTest.recover()` runs on every load).
+- `UsedtpLogger.selfTest.isSandbox(doc)`: true for a scene or actor in the self-test folder, and for a token, item, effect, combat or card on or about one. Use it to leave sandbox scenes alone instead of checking the folder name.
 - Turn it off with the setting "Run self-tests after updates". Run all suites now from a macro: `UsedtpLogger.selfTest.run({ force: true })`.
 
 For module code:

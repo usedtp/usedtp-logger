@@ -1,5 +1,6 @@
 import { esc } from "../util.mjs";
-import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, getLogger, notRunOf, passedCount, sandboxActors, setting, runState, suites, sweepSandboxCards, wait } from "./env.mjs";
+import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, getLogger, isSandboxCard, notRunOf, passedCount, setting, runState, suites, sweepSandboxCards, wait } from "./env.mjs";
+import { forget, forgetLock, remember, rememberLock } from "./recover.mjs";
 import { TestContext, overrideDiceEntry } from "./kit.mjs";
 import { loadParts, saveResult, sweepRuns, watchRedWarnings } from "./results.mjs";
 
@@ -82,16 +83,20 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
   // Test cards go to the GM only. v14 may call the setting messageMode; older builds rollMode.
   const modeKey = ["messageMode", "rollMode"].find(k => game.settings.settings?.has?.(`core.${k}`));
   const rollMode = modeKey ? game.settings.get("core", modeKey) : null;
+  // Only cards spoken by a sandbox actor are the run's: the GM may be posting real ones meanwhile (UL-3). A suite
+  // that posts a card with no sandbox speaker passes it to t.track().
   const hook = Hooks.on("createChatMessage", m => {
-    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) t.messages.add(m.id);
+    if (isSandboxCard(m)) t.messages.add(m.id);
   });
   const stampCard = Hooks.on("preCreateChatMessage", m => {
-    if (m.author?.id === game.user.id || sandboxActors.has(m.speaker?.actor)) m.updateSource?.({ [`flags.${FLAG_SCOPE}.run`]: t.runId });
+    if (isSandboxCard(m)) m.updateSource?.({ [`flags.${FLAG_SCOPE}.run`]: t.runId });
   });
   sweepSandboxCards();
   runState.activeSuites++;
   const watch = watchRedWarnings(() => t.current ?? null);
   const restoreDice = await overrideDiceEntry();
+  // Noted before the change, so a tab closed mid-run gets the GM's own mode back on the next load (UL-10).
+  const modeNoted = modeKey ? remember("core", modeKey, rollMode) : false;
   try {
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
     if (modeKey) await game.settings.set("core", modeKey, modeKey === "messageMode" ? "gm" : "gmroll");
@@ -115,7 +120,7 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
     await t.removeMessages();
     runState.activeSuites--;
     await restoreDice();
-    if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); } catch (err) { /* ignore */ } }
+    if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); if (modeNoted) forget("core", modeKey); } catch (err) { /* recover() puts it back on the next load */ } }
     watch.stop();
   }
   const failed = t.steps.filter(s => s.pass === false);
@@ -171,16 +176,21 @@ export async function runPending({ force = false } = {}) {
 export async function claimRun() {
   const lock = setting("selfTestLock", {}) ?? {};
   if (lock.client && lock.client !== CLIENT && Date.now() - (lock.at ?? 0) < 10 * 60 * 1000) return false;
+  // Noted first, so a tab closed mid-run frees the lock on the next load instead of holding it 10 minutes (UL-10).
+  rememberLock();
   await game.settings.set(MODULE_ID, "selfTestLock", { client: CLIENT, at: Date.now() });
   await wait(LOCK_MS);
-  return (setting("selfTestLock", {}) ?? {}).client === CLIENT;
+  const won = (setting("selfTestLock", {}) ?? {}).client === CLIENT;
+  if (!won) forgetLock();
+  return won;
 }
 
 /** Free the lock after a run, so a reload soon afterwards can run again. Another browser's lock is left alone. */
 export async function releaseRun() {
-  if ((setting("selfTestLock", {}) ?? {}).client !== CLIENT) return;
+  if ((setting("selfTestLock", {}) ?? {}).client !== CLIENT) { forgetLock(); return; }
   try {
     await game.settings.set(MODULE_ID, "selfTestLock", {});
+    forgetLock();
   } catch (err) {
     await getLogger(MODULE_ID).error("self-test lock not released", err);
   }

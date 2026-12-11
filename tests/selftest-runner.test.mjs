@@ -18,7 +18,8 @@ test("chat cards made by the suite are removed; restore steps run", async () => 
   let restored = false;
   selfTest.register("mod-b", async t => {
     t.restore.push(() => { restored = true; });
-    Hooks.call("createChatMessage", { id: "c1", author: { id: "gm1" } });
+    const actor = await t.actor({ name: "Test Caster", type: "npc" });
+    Hooks.call("createChatMessage", { id: "c1", author: { id: "gm1" }, speaker: { actor: actor.id } });
     await t.step("ok", async () => t.ok(true));
   });
   await selfTest.runSuite("mod-b");

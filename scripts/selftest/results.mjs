@@ -1,5 +1,5 @@
 import { dirMaker, uploadJson as upload } from "../util.mjs";
-import { FLAG_SCOPE, MODULE_ID, getLogger } from "./env.mjs";
+import { FLAG_SCOPE, MODULE_ID, getLogger, isSandbox, playerOwned } from "./env.mjs";
 
 
 export const RESULT_DIR = "usedtp-logs/selftest";
@@ -80,13 +80,23 @@ export async function loadParts({ moduleId, runId, version, sha, kind, tag }) {
 /** Documents a run can leave behind in the world, in the order they are removed. */
 export const RUN_COLLECTIONS = ["messages", "combats", "scenes", "actors"];
 
-/** Delete every document an earlier run made and did not remove. Documents with no run flag are never touched. */
+/**
+ * A flagged document an earlier run made. The run flag alone is not enough: players can set flags on what they own.
+ * It must also be in the sandbox (self-test folder, or on or about something there), owned by no player, and a card
+ * must be written by a GM (UL-8).
+ */
+export function leftover(doc, key, runId) {
+  const run = doc?.flags?.[FLAG_SCOPE]?.run;
+  if (!run || run === runId || !isSandbox(doc) || playerOwned(doc)) return false;
+  return key !== "messages" || doc.author?.isGM === true;
+}
+
+/** Delete every document an earlier run made and did not remove. Anything a person made is never touched. */
 export async function sweepRuns(runId) {
   const swept = [];
   for (const key of RUN_COLLECTIONS) {
     for (const doc of Array.from(game[key]?.contents ?? game[key] ?? [])) {
-      const run = doc?.flags?.[FLAG_SCOPE]?.run;
-      if (!run || run === runId) continue;
+      if (!leftover(doc, key, runId)) continue;
       try { await doc.delete(); swept.push(doc.id); } catch (err) {
         await getLogger(MODULE_ID).warn("self-test leftover not removed", { collection: key, id: doc.id, error: err?.message });
       }

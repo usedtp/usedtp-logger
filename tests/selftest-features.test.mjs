@@ -141,7 +141,7 @@ test("another sha is not resumed; the same sha is", async () => {
 
 test("sweep before resume deletes only documents flagged by another run", async () => {
   const gone = [];
-  const doc = (id, run) => ({ id, name: id, flags: run ? { "usedtp-logger": { run } } : {}, delete: async () => gone.push(id) });
+  const doc = (id, run) => ({ id, name: id, folder: { name: "usedtp self-test" }, flags: run ? { "usedtp-logger": { run } } : {}, delete: async () => gone.push(id) });
   const before = { actors: game.actors, scenes: game.scenes, combats: game.combats, messages: game.messages };
   Object.assign(game, { actors: [doc("F"), doc("G", "old"), doc("H", "now")], scenes: [], combats: [], messages: [] });
   try {
@@ -153,7 +153,7 @@ test("sweep before resume deletes only documents flagged by another run", async 
 test("a resumed run sweeps old run documents before the suite starts", async () => {
   const gone = [];
   const before = game.actors;
-  game.actors = [{ id: "L", name: "L", flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push("L") }];
+  game.actors = [{ id: "L", name: "L", folder: { name: "usedtp self-test" }, flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push("L") }];
   let atStart;
   selfTest.register("mod-sweep", async t => { atStart = [...gone]; await t.step("ok", async () => t.ok(true)); });
   try {
@@ -178,7 +178,8 @@ test("cards made during a run get the run flag before they are saved", async () 
   let runId;
   selfTest.register("mod-cardflag", async t => {
     runId = t.runId;
-    Hooks.call("preCreateChatMessage", { author: { id: "gm1" }, speaker: {}, updateSource: d => stamped.push(d) });
+    const actor = await t.actor({ name: "Test Caster", type: "npc" });
+    Hooks.call("preCreateChatMessage", { author: { id: "gm1" }, speaker: { actor: actor.id }, updateSource: d => stamped.push(d) });
     Hooks.call("preCreateChatMessage", { author: { id: "someone" }, speaker: {}, updateSource: d => stamped.push({ wrong: d }) });
   });
   await selfTest.runSuite("mod-cardflag");
@@ -315,9 +316,12 @@ test("installed parts of another version, or of a dry run, are not resumed", asy
 
 test("sweep removes old-run cards, combats and scenes too", async () => {
   const gone = [];
-  const doc = id => ({ id, flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push(id) });
+  const doc = (id, extra) => ({ id, folder: { name: "usedtp self-test" }, flags: { "usedtp-logger": { run: "old" } }, delete: async () => gone.push(id), ...extra });
+  const scene = doc("S");
+  const actor = doc("A0", { delete: async () => {} });
   const before = { actors: game.actors, scenes: game.scenes, combats: game.combats, messages: game.messages };
-  Object.assign(game, { actors: [], scenes: { contents: [doc("S")] }, combats: [doc("C")], messages: { contents: [doc("M")] } });
+  Object.assign(game, { actors: { contents: [actor], get: id => (id === "A0" ? actor : null) }, scenes: { contents: [scene] }, combats: [doc("C", { folder: null, scene })],
+    messages: { contents: [doc("M", { folder: null, author: { isGM: true }, speaker: { actor: "A0" } })] } });
   try {
     await selfTest.sweepRuns("now");
     assert.deepEqual(gone, ["M", "C", "S"]);

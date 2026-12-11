@@ -27,7 +27,9 @@ const api = {
     run: (options = {}) => selfTest.runPending(options),
     runSuite: selfTest.runSuite,
     dryRun: selfTest.dryRun,
-    suites: selfTest.registeredSuites
+    suites: selfTest.registeredSuites,
+    isSandbox: selfTest.isSandbox,
+    recover: selfTest.recover
   }
 };
 globalThis.UsedtpLogger = api;
@@ -77,5 +79,6 @@ Hooks.once("ready", () => {
   } catch (err) {
     core.get(MODULE_ID).error("self-test suite not registered", err);
   }
+  selfTest.recover().catch(err => core.get(MODULE_ID).error("self-test recover failed", err));
   selfTest.scheduleAutoRun();
 });
