@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+- No change in behaviour. The self-test code is split from one 1,133-line file into six files under `scripts/selftest/` (shared state, test kit, runner, result files, dry run, the logger's own suite). `scripts/selftest.mjs` keeps the same exports, so modules and dry-run macros need no change.
+- Helpers that were copied between the logger and the self-test (HTML escaping, folder making, JSON upload) now live once in `scripts/util.mjs`.
+
 ## 1.7.1
 - Self-test: a step or afterFeature that finishes no longer leaves its 30 s timeout timer running. A step that times out no longer has its timer outlive the run.
 - Tests: `npm test` takes about 8 s instead of 38 s and prints only failures and one summary line. `npm run test:verbose` prints everything.

@@ -1,3 +1,4 @@
+import { esc, FP, dirMaker, uploadJson } from "./util.mjs";
 /*
  * usedtp Logger core.
  *
@@ -31,7 +32,7 @@ const registry = new Map();
 let queue = [];
 let timer = null;
 let seq = 0;
-const madeDirs = new Set();
+const ensureDir = dirMaker();
 const waiting = new Map();
 let resending = false;
 const loggerGMs = new Set();
@@ -48,7 +49,6 @@ const isPlayerWriter = () => isWriter() && writerId() === game.user?.id;
 
 /** Test hook: forget known GMs. */
 export function _resetPresence() { loggerGMs.clear(); waiting.clear(); queue = []; clearTimeout(timer); timer = null; }
-const FP = () => foundry.applications.apps.FilePicker.implementation ?? foundry.applications.apps.FilePicker;
 
 function setting(key, fallback) {
   try { return game.settings.get(MODULE_ID, key); } catch (err) { return fallback; }
@@ -110,26 +110,7 @@ export function batchPath(moduleId, date = new Date(), n = 0, id = "") {
   return { dir: `${LOG_DIR}/${moduleId}/${day}`, name: `${time}-${String(n).padStart(3, "0")}${id ? `-${id}` : ""}.json` };
 }
 
-async function ensureDir(path) {
-  if (madeDirs.has(path)) return;
-  const parts = path.split("/");
-  for (let i = 1; i <= parts.length; i++) {
-    const p = parts.slice(0, i).join("/");
-    if (madeDirs.has(p)) continue;
-    let exists = false;
-    try { await FP().browse("data", p); exists = true; } catch (err) { exists = false; }
-    if (!exists) { try { await FP().createDirectory("data", p, {}); } catch (err) { /* made elsewhere */ } }
-    madeDirs.add(p);
-  }
-}
-
-async function upload(dir, name, data) {
-  await ensureDir(dir);
-  const file = new File([JSON.stringify(data)], name, { type: "application/json" });
-  const res = await FP().upload("data", dir, file, {}, { notify: false });
-  if (res === false) throw new Error("upload refused");
-  return res;
-}
+const upload = (dir, name, data) => uploadJson(ensureDir, dir, name, data);
 
 function enqueue(entries, now = false) {
   queue.push(...entries);
@@ -372,7 +353,6 @@ export function captureUncaught() {
 
 /* ---------- Report dialog ---------- */
 
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 const loc = key => game.i18n.localize(`USEDTPLOG.${key}`);
 
 export async function openReportDialog({ moduleId, category = "error", context } = {}) {
