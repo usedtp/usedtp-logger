@@ -1,0 +1,95 @@
+// Runs what CI runs (.github/workflows/check.yml), in a usedtp module repo, and prints only problems.
+//   npm run check                      all steps: syntax, lint, tests, module
+//   node ci/check.mjs --only lint      one step (CI calls each step this way, so local and CI never differ)
+//   node ci/check.mjs --dir ../other   another repo
+// In a module repo: "check": "node node_modules/usedtp-logger/ci/check.mjs" in package.json scripts.
+// Lint tools are installed once into LINT_DIR (default: <tmp>/usedtp-lint-<versions>); set USEDTP_LINT_DIR to move it.
+import { readdirSync, readFileSync, existsSync, copyFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+/** Lint tool versions. CI and local runs both install exactly these. */
+export const LINT_PACKAGES = ["eslint@9.39.1", "@eslint/js@9.39.1", "globals@17.15.0"];
+export const STEPS = ["syntax", "lint", "tests", "module"];
+const CI_DIR = fileURLToPath(new URL(".", import.meta.url));
+const SOURCE_DIRS = ["scripts", "tests", "test-support", "ci"];
+const LINT_DIRS = ["scripts", "tests"];
+
+const run = (cmd, args, opts = {}) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20, ...opts });
+  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? r.error.message : ""}`.trim() };
+};
+
+function files(dir) {
+  const out = [];
+  const walk = d => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.m?js$/.test(e.name)) out.push(p);
+    }
+  };
+  for (const s of SOURCE_DIRS) if (existsSync(join(dir, s))) walk(join(dir, s));
+  return out;
+}
+
+function syntax(dir) {
+  const bad = [];
+  for (const f of files(dir)) { const r = run(process.execPath, ["--check", f]); if (!r.ok) bad.push(r.out); }
+  return { ok: !bad.length, out: bad.join("\n") };
+}
+
+export function lintDir() {
+  return process.env.USEDTP_LINT_DIR || join(tmpdir(), `usedtp-lint-${LINT_PACKAGES.join("_").replace(/[@/]/g, "-")}`);
+}
+
+function lint(dir) {
+  const tools = lintDir();
+  const bin = join(tools, "node_modules", ".bin", process.platform === "win32" ? "eslint.cmd" : "eslint");
+  if (!existsSync(bin)) {
+    const r = run("npm", ["install", "--silent", "--no-save", "--no-audit", "--no-fund", "--prefix", tools, ...LINT_PACKAGES], { shell: process.platform === "win32" });
+    if (!r.ok) return { ok: false, out: `could not install ${LINT_PACKAGES.join(" ")}:\n${r.out}` };
+  }
+  // The config must sit next to its node_modules, so it can import @eslint/js and globals.
+  copyFileSync(join(CI_DIR, "eslint.config.mjs"), join(tools, "eslint.config.mjs"));
+  const dirs = LINT_DIRS.filter(d => existsSync(join(dir, d)));
+  if (!dirs.length) return { ok: true, out: "" };
+  return run(bin, ["--no-warn-ignored", "-c", join(tools, "eslint.config.mjs"), ...dirs], { cwd: dir, shell: process.platform === "win32" });
+}
+
+function tests(dir) {
+  let pkg = {};
+  try { pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); } catch { return { ok: false, out: "no readable package.json" }; }
+  if (!pkg.scripts?.test) return { ok: false, out: "package.json has no test script" };
+  if (Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length && !existsSync(join(dir, "node_modules"))) {
+    return { ok: false, out: "node_modules is missing: run npm install first" };
+  }
+  return run("npm", ["test", "--silent"], { cwd: dir, shell: process.platform === "win32" });
+}
+
+function module(dir) {
+  return run(process.execPath, [join(CI_DIR, "check-module.mjs"), dir]);
+}
+
+const RUN = { syntax, lint, tests, module };
+
+/** Runs the steps and returns [{ step, ok, out }]. */
+export function check(dir, steps = STEPS) {
+  return steps.map(step => ({ step, ...RUN[step](dir) }));
+}
+
+if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+  const arg = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+  const only = arg("--only");
+  const dir = resolve(arg("--dir") ?? ".");
+  if (only && !STEPS.includes(only)) { console.log(`FAIL unknown step "${only}"; steps: ${STEPS.join(", ")}`); process.exit(2); }
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) { console.log(`FAIL no directory ${dir}`); process.exit(2); }
+  const results = check(dir, only ? [only] : STEPS);
+  const failed = results.filter(r => !r.ok);
+  for (const r of failed) console.log(`FAIL ${r.step}\n${r.out.split("\n").map(l => `  ${l}`).join("\n")}`);
+  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step).join(", ")}`);
+  process.exit(failed.length ? 1 : 0);
+}
