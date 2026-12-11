@@ -3,10 +3,25 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 const cmp = (a, b) => { const x = a.match(SEMVER).slice(1).map(Number), y = b.match(SEMVER).slice(1).map(Number); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+
+/** From this logger version on, an adopter's scripts/diag.mjs must be templates/diag.mjs with only its id and title set. */
+export const ADAPTER_FROM = "1.9.0";
+const TEMPLATE = fileURLToPath(new URL("../templates/diag.mjs", import.meta.url));
+const ownLines = text => text.replace(/^const (MODULE_ID|TITLE) = .*$/gm, "const $1 = ?;").trim();
+
+function checkAdapter(dir, m) {
+  const req = (m.relationships?.requires ?? []).find(r => r.id === "usedtp-logger");
+  const min = req?.compatibility?.minimum;
+  if (!min || !SEMVER.test(min) || cmp(min, ADAPTER_FROM) < 0 || !existsSync(TEMPLATE)) return [];
+  const file = join(dir, "scripts/diag.mjs");
+  if (!existsSync(file)) return [];
+  if (ownLines(readFileSync(file, "utf8")) === ownLines(readFileSync(TEMPLATE, "utf8"))) return [];
+  return ["scripts/diag.mjs differs from usedtp-logger templates/diag.mjs; copy the template and change only MODULE_ID and TITLE"];
+}
 
 export function checkModule(dir, { tags } = {}) {
   const errs = [];
@@ -25,6 +40,7 @@ export function checkModule(dir, { tags } = {}) {
     if (!r.id) errs.push(`module.json relationships.requires[${i}].id is missing`);
     if (r.type === "module" && !r.manifest) errs.push(`module.json relationships.requires[${i}].manifest is missing`);
   });
+  errs.push(...checkAdapter(dir, m));
   if (versionOk) {
     const log = existsSync(join(dir, "CHANGELOG.md")) ? readFileSync(join(dir, "CHANGELOG.md"), "utf8") : null;
     if (log === null) errs.push("CHANGELOG.md is missing");

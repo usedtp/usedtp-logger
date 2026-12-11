@@ -31,6 +31,11 @@ Short facts that save the next session from rediscovering them. One line each: w
 - A run flag is not proof a run made a document: players can set flags on what they own. Sweep needs flag + `isSandbox` + no player owner + GM author for cards. (2026-12-11)
 - Settings a run changes go through `remember`/`forget` in scripts/selftest/recover.mjs (localStorage), so a closed tab is undone on the next load. `tests/helpers/selftest-env.mjs` turns localStorage off; a test that needs it puts a Map-backed one back (see tests/selftest-world-safe.test.mjs). (2026-12-11)
 
+## Logger API (1.9.0)
+- The shipped adapter is `templates/diag.mjs`. `ci/check-module.mjs` compares an adopter's `scripts/diag.mjs` to it (only `const MODULE_ID`/`const TITLE` lines may differ), but only when module.json requires logger >= 1.9.0. Moving a module to the template means bumping that minimum in the same PR. (2026-12-11)
+- A warn or info entry on the GM is batched for 30 s; a test that counts written entries must `await core.flush()` first. Errors and reports write at once. (2026-12-11)
+- Logger rate state is per Logger and the registry lives for the whole test file: use a new module id per test. (2026-12-11)
+
 ## Foundry v14: who sent a message (checked 2026-12-11 in @league-of-foundry-developers/foundry-vtt-types 14.370)
 - `game.socket` is a plain socket.io client (client/game.d.mts:58). A module socket listener gets only what the sender emitted; nothing names the sender. A `from` or `userId` in the payload is whatever the sender typed. Never let a GM act on a socket message.
 - `CONFIG.queries` handlers are called as `(queryData, { user, timeout })`, `user` being the User who sent it (client/config.d.mts:1835-1850). Send one with `user.query(name, data, { timeout })` (client/documents/user.d.mts:1233). Names must be prefixed with the module id (config.d.mts:558). Use `UsedtpLogger.gm.register/request` (scripts/gm-request.mjs), which adds GM-only, size, rate and validate checks.

@@ -31,6 +31,13 @@ const ENTRY_LIMIT = { limit: 120, perMs: 60000 };
 const RETRY = new Set(["no-gm", "timeout", "unreachable", "not-gm", "rate", "error"]);
 const QUEUE_KEY = `${MODULE_ID}.pending`;
 const DATA_MAX = 8000;
+/** Same module, level and message more than this many times in RATE_MS: the rest collapse into one entry with a count. */
+export const RATE = { limit: 10, perMs: 60000 };
+/** Recent calls kept per module (all levels, also ones not written to file); reports carry 30, errors 10. */
+export const TRACE = { keep: 50, report: 30, error: 10, msgMax: 160 };
+const GUARD_OPTIONS = new Set(["data", "fallback", "notify", "rethrow"]);
+/** guard's 3rd argument is options when every key is an option name; anything else is the old `data` form. */
+const isGuardOptions = o => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length > 0 && Object.keys(o).every(k => GUARD_OPTIONS.has(k));
 
 const registry = new Map();
 let queue = [];
@@ -238,6 +245,32 @@ export class Logger {
     this.moduleId = moduleId;
     this.title = title ?? game.modules?.get(moduleId)?.title ?? moduleId;
     this.seen = new Set();
+    this.recent = [];
+    this.rates = new Map();
+  }
+
+  /** Recent calls, oldest first: { t, level, msg }. Reports carry the last 30, errors the last 10. */
+  trace() { return this.recent.map(r => ({ ...r })); }
+
+  #remember(level, msg) {
+    this.recent.push({ t: new Date().toISOString(), level, msg: String(msg ?? "").slice(0, TRACE.msgMax) });
+    if (this.recent.length > TRACE.keep) this.recent.shift();
+  }
+
+  /** False when this message is over its rate. Writes the count of a finished minute first. */
+  #allow(level, msg) {
+    const now = Date.now();
+    for (const [key, r] of this.rates) {
+      if (now - r.start < RATE.perMs) continue;
+      this.rates.delete(key);
+      if (r.dropped) this.#write(r.level, `${r.msg} (repeated ${r.dropped} more times)`, undefined, { repeated: r.dropped });
+    }
+    const key = `${level}|${msg}`;
+    const r = this.rates.get(key) ?? { start: now, n: 0, dropped: 0, level, msg: String(msg ?? "") };
+    this.rates.set(key, r);
+    if (++r.n <= RATE.limit) return true;
+    r.dropped++;
+    return false;
   }
 
   #entry(level, msg, data, extra = {}) {
@@ -273,9 +306,16 @@ export class Logger {
   }
 
   #log(level, msg, data, extra) {
+    if (!this.#allow(level, msg)) return Promise.resolve("limited");
+    this.#remember(level, msg);
+    return this.#write(level, msg, data, extra);
+  }
+
+  #write(level, msg, data, extra = {}) {
     this.#console(level, msg, data);
     if (!this.#persist(level)) return Promise.resolve(null);
-    const entry = this.#entry(level, msg, data, extra);
+    const more = level === "error" ? { trace: this.recent.slice(-TRACE.error), ...extra } : extra;
+    const entry = this.#entry(level, msg, data, more);
     return deliver(entry).catch(err => console.error(`${MODULE_ID} | deliver failed`, err));
   }
 
@@ -299,21 +339,32 @@ export class Logger {
   report(category, { comment = "", context } = {}) {
     const entry = this.#entry("report", category === "unclear" ? "Unclear report" : "Error report", context, {
       category: category === "unclear" ? "unclear" : "error",
-      comment: String(comment ?? "").trim().slice(0, 1000)
+      comment: String(comment ?? "").trim().slice(0, 1000),
+      trace: this.recent.slice(-TRACE.report)
     });
     this.#console("report", entry.msg, entry);
     return deliver(entry);
   }
 
-  /** Runs fn and logs anything it throws. Returns fn's result, or undefined on error. */
-  async guard(label, fn, data) {
+  /**
+   * Runs fn and logs anything it throws. Returns fn's result, or `fallback` on error.
+   * Options: { data, fallback, notify = true, rethrow = false }. notify: false skips the error notice (hot hooks).
+   * rethrow: true throws the error again after logging. A 3rd argument with other keys is the old `data` form.
+   */
+  async guard(label, fn, options) {
+    const o = isGuardOptions(options) ? options : { data: options };
     try { return await fn(); } catch (err) {
+      const logged = this.error(`${label} failed`, err, o.data);
       // Notice waits for the delivery outcome; the caller does not.
-      this.error(`${label} failed`, err, data).then(outcome => {
-        const key = ["logged", "sent", "queued"].includes(outcome) ? `failed_${outcome}` : "failed_console";
-        ui.notifications?.error(game.i18n.format(`USEDTPLOG.${key}`, { module: this.title, label }));
-      });
-      return undefined;
+      if (o.notify !== false) {
+        logged.then(outcome => {
+          if (outcome === "limited") return;
+          const key = ["logged", "sent", "queued"].includes(outcome) ? `failed_${outcome}` : "failed_console";
+          ui.notifications?.error(game.i18n.format(`USEDTPLOG.${key}`, { module: this.title, label }));
+        });
+      }
+      if (o.rethrow) throw err;
+      return o.fallback;
     }
   }
 
@@ -326,6 +377,13 @@ export class Logger {
 export function register(moduleId, options = {}) {
   if (!registry.has(moduleId)) registry.set(moduleId, new Logger(moduleId, options));
   return registry.get(moduleId);
+}
+
+/** The logger for a module, registered on first call. What the shipped adapter (templates/diag.mjs) calls. */
+export function forModule(moduleId, { title } = {}) {
+  const log = register(moduleId, { title });
+  if (title && log.title !== title) log.title = title;
+  return log;
 }
 
 export function get(moduleId) {

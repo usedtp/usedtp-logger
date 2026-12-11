@@ -38,35 +38,10 @@ Add under `relationships`:
 
 ## 2. Add the adapter: `scripts/diag.mjs`
 
-Every file imports from this one file and nothing else talks to the logger. If usedtp-logger is missing, the module still runs and logs to the console.
+Copy `templates/diag.mjs` from the usedtp-logger repo as `scripts/diag.mjs` and change only `MODULE_ID` and `TITLE`. Every file imports `log` from it and nothing else talks to the logger. If usedtp-logger is missing, the module still runs and logs to the console; a report then returns `"not-saved"`.
 
-```js
-const MODULE_ID = "<module-id>";
-const TITLE = "<Module Title>";
-
-const fallback = {
-  debug: (m, d) => console.debug(`${MODULE_ID} | ${m}`, d ?? ""),
-  info: (m, d) => console.log(`${MODULE_ID} | ${m}`, d ?? ""),
-  warn: (m, d) => console.warn(`${MODULE_ID} | ${m}`, d ?? ""),
-  error: (m, e, d) => console.error(`${MODULE_ID} | ${m}`, e, d ?? ""),
-  unclear: (k, m, d) => console.warn(`${MODULE_ID} | unclear: ${m}`, d ?? ""),
-  report: () => { ui.notifications?.warn("Install usedtp Logger to send reports."); return Promise.resolve("queued"); },
-  async guard(label, fn) {
-    try { return await fn(); } catch (err) { console.error(`${MODULE_ID} | ${label} failed`, err); return undefined; }
-  },
-  openReport: () => ui.notifications?.warn("Install usedtp Logger to send reports.")
-};
-
-let logger = null;
-
-/** The module's logger. Call it at use time (log().warn(...)), never store the result at import time. */
-export function log() {
-  if (logger) return logger;
-  const api = game.modules?.get("usedtp-logger")?.api ?? globalThis.UsedtpLogger;
-  if (api?.register) logger = api.register(MODULE_ID, { title: TITLE });
-  return logger ?? fallback;
-}
-```
+- Do not add to it (no trace ring, no wrapper): the logger keeps recent calls itself (`log().trace()`), and CI fails a `diag.mjs` that differs from the template once the module requires logger 1.9.0 or later.
+- Call `log()` at use time, never keep its result from import time.
 
 Call `log()` once in the module's `ready` hook (e.g. `log().info("ready")`) so the module shows up in the Error/Unclear dialog straight away.
 
@@ -79,8 +54,9 @@ Call `log()` once in the module's `ready` hook (e.g. `log().info("ready")`) so t
 | `log().warn(msg, data)` | always | something odd that was handled |
 | `log().error(msg, err, data)` | always, at once | anything caught in a catch |
 | `log().unclear(key, msg, data)` | always, once per key per session | the module could not decide or explain something |
-| `log().report("error" \| "unclear", { comment, context })` | always, at once | a person's report from the module's own UI. Returns `"logged"`, `"sent"` or `"queued"` |
-| `await log().guard(label, async fn, data)` | on throw | wraps a handler: logs, shows "X failed", returns undefined |
+| `log().report("error" \| "unclear", { comment, context })` | always, at once | a person's report from the module's own UI. Returns `"logged"`, `"sent"`, `"queued"`, `"rejected"` (the GM refused it) or, with no logger, `"not-saved"`. Carries the module's last 30 calls |
+| `await log().guard(label, async fn, { fallback, notify, rethrow, data })` | on throw | wraps a handler: logs, shows "X failed" (not with `notify: false`, for hot hooks), returns `fallback` (default undefined), or throws again with `rethrow: true`. A 3rd argument with other keys is the old `data` form |
+| `log().trace()` | | the module's last 50 calls of every level, `{ t, level, msg }` |
 | `log().openReport(category, context)` | | opens the shared Error/Unclear dialog |
 
 Every entry automatically carries:
@@ -94,6 +70,9 @@ Every entry automatically carries:
 - Anything over 8 KB is cut.
 - Put `messageId` in `data`/`context` when the entry is about a chat message. The viewer then shows a "Show in chat" button.
 
+- An error entry carries the module's last 10 calls (`trace`), a report the last 30. Debug calls are traced even when not written to file.
+- The same module, level and message more than 10 times a minute: the rest are dropped and one entry "msg (repeated N more times)" with `repeated: N` is written after the minute. A dropped call returns `"limited"`. Reports are never dropped.
+
 Uncaught errors whose stack contains `modules/<module-id>/` are logged automatically once the module has called `log()`.
 
 ## 4. Replace old patterns
@@ -103,7 +82,11 @@ Uncaught errors whose stack contains `modules/<module-id>/` are logged automatic
 | `console.error(\`${MOD} \| x\`, err)` | `log().error("x", err)` |
 | `console.warn(...)` | `log().warn(...)` |
 | `console.log` / debug-gated console output | `log().debug(...)` or `log().info(...)` |
-| own `safe(where, fn, fallback)` / `fail(where, err, ctx)` | `log().guard(where, fn)` / `log().error(where, err, ctx)`. Keep a fallback return value where the caller needs one: `(await log().guard(...)) ?? fallback` |
+| own `safe(where, fn, fallback)` / `fail(where, err, ctx)` | `log().guard(where, fn, { fallback })` / `log().error(where, err, ctx)` |
+| own trace ring or wrapper in diag.mjs | delete it; use `log().trace()` |
+| own dedup of repeated warnings on hot paths | delete it; the logger rate-limits |
+| own copy of the "usedtp self-test" folder name | `UsedtpLogger.selfTest.isSandbox(doc)` |
+| `t.waitFor(fn, { timeout, message })` in a self-test | `t.until(fn, message, { timeout })` |
 | own `captureGlobalErrors()` | delete it |
 | own debug setting (e.g. `debug`) | delete it, plus every read of it. Console detail is now set in usedtp Logger settings |
 | own report socket actions, ack, localStorage queue, `resendQueued`, `userConnected` resend | delete them |

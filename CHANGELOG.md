@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0
+- Adapter shipped: `templates/diag.mjs`. Modules copy it as `scripts/diag.mjs` and change only the id and title. Its fallback report now says `"not-saved"` instead of claiming it was queued. CI fails a module whose `diag.mjs` differs from the template once it requires logger 1.9.0 or later.
+- `UsedtpLogger.forModule(id, { title })`: the module's logger, registered on first call. The adapter calls it.
+- `guard(label, fn, { fallback, notify, rethrow, data })`. `notify: false` skips the error notice on hot hooks, `fallback` is returned on error, `rethrow: true` throws again after logging. A 3rd argument with other keys still counts as `data`.
+- Rate limit: the same module, level and message more than 10 times a minute is dropped (returns `"limited"`) and written once after the minute as "msg (repeated N more times)". Reports are never dropped.
+- Trace: each module's last 50 calls of every level are kept (`log.trace()`). An error entry carries the last 10, a report the last 30. Modules can drop their own trace rings.
+- Self-test: `t.waitFor` is deprecated and now calls `t.until`; the kit uses `until` everywhere.
+
 ## 1.8.1
 - Self-test: the GM's own chat cards are no longer removed by a run. Before, every card the GM posted while a suite ran (the 8 s after an update included) was deleted at cleanup. Only cards spoken by a sandbox actor count now; a suite card with no sandbox speaker goes to `t.track()`.
 - Self-test: the resume sweep deletes a flagged document only if it is in the sandbox (self-test folder, or on or about something there), owned by no player, and, for a card, written by a GM. A player could set the run flag on their own character or card and have it deleted.
