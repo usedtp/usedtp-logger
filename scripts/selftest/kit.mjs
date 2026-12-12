@@ -1,6 +1,7 @@
 import { AssertionError, DICE_ENTRY_OVERRIDES, FLAG_SCOPE, FOLDER, NotRunError, STEP_TIMEOUT_MS, failedCount, getLogger, newRunId, notRunOf, passedCount, sandboxActors, stepKeys, wait, withTimeout } from "./env.mjs";
 import { saveParts } from "./results.mjs";
 import { forget, remember } from "./recover.mjs";
+import { isItem2014, isPack2014, nameMatches, packs2024 } from "../rules2024.mjs";
 
 /** Everything a suite gets: steps, checks, and a sandbox it does not have to clean up. */
 export class TestContext {
@@ -195,18 +196,38 @@ export class TestContext {
     return actor;
   }
 
-  /** Copy items by name from a compendium onto an actor. */
+  /**
+   * Copy items by name from a compendium onto an actor. A dnd5e 2014 compendium (any dnd5e pack whose name does
+   * not end in 24) is refused: the 2024 rules are the rule set (1.16.0).
+   */
   async items(actor, packId, names) {
+    if (isPack2014(packId)) throw new AssertionError(`${packId} is dnd5e's 2014 content: use its 2024 compendium (dnd5e.<name>24) or t.find2024()`);
     const pack = game.packs.get(packId);
     if (!pack) throw new AssertionError(`compendium ${packId} not found`);
+    if (isPack2014(pack)) throw new AssertionError(`${packId} is flagged as 2014 rules content: use a 2024 compendium or t.find2024()`);
     const index = await pack.getIndex();
     const data = [];
     for (const name of [].concat(names)) {
       const entry = index.find(e => e.name === name);
       if (!entry) throw new AssertionError(`${name} not in ${packId}`);
-      data.push((await pack.getDocument(entry._id)).toObject());
+      const item = (await pack.getDocument(entry._id)).toObject();
+      if (isItem2014(item)) throw new AssertionError(`${name} in ${packId} is made for the 2014 rules (source rules 2014): use the 2024 item`);
+      data.push(item);
     }
     return actor.createEmbeddedDocuments("Item", data);
+  }
+
+  /**
+   * A document by name from dnd5e's 2024 compendiums only (names ending in 24), or null when none has it.
+   * Never looks in a 2014 compendium, so it cannot fall back to 2014 content. `name` is a string (exact) or a RegExp.
+   * `documentName` is "Item", "Actor", ... A suite that gets null calls t.notRun("no 2024 <name> in dnd5e").
+   */
+  async find2024(documentName, name) {
+    for (const pack of packs2024(game.packs, documentName)) {
+      const entry = (await pack.getIndex()).find(e => nameMatches(e.name, name));
+      if (entry) return pack.getDocument(entry._id);
+    }
+    return null;
   }
 
   /** Place a token for an actor on the sandbox scene and wait for it to be drawn. */

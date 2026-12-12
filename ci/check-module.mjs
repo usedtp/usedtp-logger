@@ -36,7 +36,9 @@ export const LOGGER_API = [
   ["UsedtpLogger.gm.register/request", "1.8.0", /\.gm\.(register|request)\(/],
   ["selfTest.isSandbox()", "1.8.1", /\.isSandbox\(/],
   ["forModule() (the shipped adapter)", "1.9.0", /\.forModule\b/],
-  ["guard() options", "1.9.0", /\.guard\([^;]*?\{\s*(fallback|notify|rethrow)\s*:/s]
+  ["guard() options", "1.9.0", /\.guard\([^;]*?\{\s*(fallback|notify|rethrow)\s*:/s],
+  ["t.find2024()", "1.16.0", /\.find2024\(/],
+  ["UsedtpLogger.rules2024", "1.16.0", /\.rules2024\b/]
 ];
 
 function sources(dir) {

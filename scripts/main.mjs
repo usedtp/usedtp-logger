@@ -3,6 +3,7 @@ import { registerMenus, LogViewer } from "./reports-app.mjs";
 import * as selfTest from "./selftest.mjs";
 import { registerGMRequest, requestGM } from "./gm-request.mjs";
 import * as digest from "./digest.mjs";
+import { isPack2014, isPack2024, packs2024 } from "./rules2024.mjs";
 
 const { MODULE_ID } = core;
 
@@ -28,6 +29,8 @@ const api = {
   flush: core.flush,
   Logger: core.Logger,
   gm: { register: registerGMRequest, request: requestGM },
+  /** The 2024 rules are the rule set: which dnd5e compendiums are 2024 content (rules2024.mjs). */
+  rules2024: { isPack2014, isPack2024, packs: (documentName = null) => packs2024(game.packs, documentName) },
   selfTest: {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),

@@ -1,0 +1,32 @@
+{
+  "about": "2014 rules names that the 2024 Player's Handbook, Dungeon Master's Guide and Monster Manual do not use. Each was searched in the full text of all three 2024 books on 2026-12-12 and found 0 times (Use an Object: only the PHB's pointer saying to take the Utilize action). ci/rules-2014.mjs fails a module whose scripts, lang, data or templates use one. Add a term only after checking it is absent from all three books.",
+  "terms": [
+    { "term": "Use an Object", "use": "the Utilize action" },
+    { "term": "Cast a Spell action", "use": "the Magic action" },
+    { "term": "Half-Elf", "use": "a 2024 species (Aasimar, Dragonborn, Dwarf, Elf, Gnome, Goliath, Halfling, Human, Orc, Tiefling)" },
+    { "term": "Half-Orc", "use": "a 2024 species (Orc)" },
+    { "term": "Hill Dwarf", "use": "Dwarf (2024 has no dwarf subraces)" },
+    { "term": "Mountain Dwarf", "use": "Dwarf (2024 has no dwarf subraces)" },
+    { "term": "Lightfoot", "use": "Halfling (2024 has no halfling subraces)" },
+    { "term": "subrace", "use": "species or lineage" },
+    { "term": "racial trait", "use": "species trait" },
+    { "term": "Branding Smite", "use": "Shining Smite" },
+    { "term": "Deflect Missiles", "use": "Deflect Attacks" },
+    { "term": "Ki Point", "use": "Focus Point" },
+    { "term": "Natural Explorer", "use": "the 2024 Ranger features" },
+    { "term": "Primeval Awareness", "use": "the 2024 Ranger features" },
+    { "term": "Pact Boon", "use": "the Pact of the Blade, Chain or Tome invocation" },
+    { "term": "Otherworldly Patron", "use": "Warlock subclass" },
+    { "term": "Arcane Tradition", "use": "Wizard subclass" },
+    { "term": "Martial Archetype", "use": "Fighter subclass" },
+    { "term": "Roguish Archetype", "use": "Rogue subclass" },
+    { "term": "Primal Path", "use": "Barbarian subclass" },
+    { "term": "Bard College", "use": "Bard subclass" },
+    { "term": "Divine Domain", "use": "Cleric subclass" },
+    { "term": "Druid Circle", "use": "Druid subclass" },
+    { "term": "Sacred Oath", "use": "Paladin subclass" },
+    { "term": "Sorcerous Origin", "use": "Sorcerer subclass" },
+    { "term": "Monastic Tradition", "use": "Monk subclass" },
+    { "term": "Expanded Spell List", "use": "the subclass's always-prepared spells" }
+  ]
+}

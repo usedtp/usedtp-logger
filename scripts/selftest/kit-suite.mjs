@@ -1,6 +1,22 @@
 import { crudDiff, crudProbe } from "./crud-probe.mjs";
+import { items2014 } from "../rules2024.mjs";
+import { sandboxActors } from "./env.mjs";
 
 export async function kitSuite(t) {
+  // The 2024 rules are the rule set (1.16.0). These two steps catch a world that would hand modules 2014 content.
+  await t.step("World: dnd5e runs the 2024 rules (Rules Version setting is Modern)", async () => {
+    if (game.system?.id !== "dnd5e") return t.notRun(`the game system is ${game.system?.id}, not dnd5e`);
+    const version = game.settings.get("dnd5e", "rulesVersion");
+    t.equal(version, "modern", "dnd5e's Rules Version setting (Configure Settings, D&D Fifth Edition). Legacy makes dnd5e itself use the 2014 rules");
+  });
+
+  await t.step("World: no item made for the 2014 rules, in the Items directory or on any actor", async () => {
+    if (game.system?.id !== "dnd5e") return t.notRun(`the game system is ${game.system?.id}, not dnd5e`);
+    const found = items2014(game.items, game.actors, sandboxActors);
+    t.ok(!found.length, `${found.length} item(s) made for the 2014 rules (dnd5e source rules 2014), replace each with its 2024 version: `
+      + `${found.slice(0, 15).join("; ")}${found.length > 15 ? `; and ${found.length - 15} more` : ""}`);
+  });
+
   await t.scene();
   const actor = await t.actor({
     name: "Test Kit Fighter", type: "npc", prototypeToken: { actorLink: true },
