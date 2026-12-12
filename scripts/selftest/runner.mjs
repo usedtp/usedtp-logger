@@ -170,7 +170,7 @@ export async function runPending({ force = false } = {}) {
         await game.settings.set(MODULE_ID, "selfTestState", state);
       }
     }
-    await whisperSummary(results);
+    await whisperSummary(results, { tested: ids.filter(id => !pending.includes(id)).map(id => ({ moduleId: id, ...state[id] })), missing: unregistered() });
   } finally {
     await releaseRun();
     runState.running = false;
@@ -207,15 +207,34 @@ export const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun
 /** Each step that did not run, with why. */
 export const notRunList = r => (r.notRunSteps ?? []).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`).join("");
 
-export async function whisperSummary(results) {
-  const rows = results.map(r => {
+/**
+ * Active modules that need usedtp Logger but registered no self-test this load (its ready hook threw, or it has none).
+ * Listed so a module never just drops out of the whisper.
+ */
+export function unregistered() {
+  const needsLogger = m => [...(m.relationships?.requires ?? [])].some(r => r?.id === MODULE_ID);
+  const all = typeof game.modules?.values === "function" ? [...game.modules.values()] : [];
+  return all.filter(m => m.active && m.id !== MODULE_ID && needsLogger(m) && !suites.has(m.id))
+    .map(m => ({ moduleId: m.id, title: m.title ?? m.id, version: m.version ?? "?" }));
+}
+
+/**
+ * One line for every module: the suites that ran now, the ones already tested at this version (with that result),
+ * and active modules that registered none.
+ */
+export async function whisperSummary(results, { tested = [], missing = [] } = {}) {
+  const ran = results.map(r => {
     const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
     const fails = r.steps.filter(s => s.pass === false).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
     const rows = fails + notRunList(r);
     return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
   }).join("");
+  const title = id => suites.get(id)?.title ?? game.modules?.get(id)?.title ?? id;
+  const already = tested.map(r => `<li>${esc(title(r.moduleId))} ${esc(r.version ?? "?")}: already tested at this version (${
+    r.failed ? `<b>${counts(r)}</b>` : counts(r)}), not run again</li>`).join("");
+  const none = missing.map(m => `<li><b>${esc(m.title)} ${esc(m.version)}: no self-test registered this load</b> (its ready hook failed or it has none; see its log)</li>`).join("");
   await ChatMessage.implementation.create({
-    content: `<b>usedtp self-test</b><ul>${rows}</ul>`,
+    content: `<b>usedtp self-test</b><ul>${ran}${already}${none}</ul>`,
     whisper: game.users.filter(u => u.isGM).map(u => u.id),
     speaker: { alias: "usedtp self-test" }
   });

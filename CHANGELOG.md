@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.15.1
+- The self-test whisper now has a line for every usedtp module, not only the ones that ran on this load:
+  - A module already tested at its installed version shows "already tested at this version" with that result. Before, it left no line, so a module seemed to have dropped out.
+  - An active module that needs usedtp Logger but registered no self-test this load (its ready hook failed, or it has none) shows in bold as "no self-test registered this load".
+
 ## 1.15.0
 - Test kit v2 (`installWorld`) now has the Foundry and dnd5e parts the module repos added themselves as KIT-GAP lines, in the shapes they used. Nothing changes in the module itself, and every module suite passes on it unchanged (8 repos, 1,404 tests).
 - Foundry: wall, door, disposition and grid constants; walls get Foundry's schema defaults (door 0, move/sight/light/sound 20); `isSelf`, `isActiveGM`, `targets` and `updateTokenTargets()` on users, iterable `game.users`; `game.settings.settings`, `menus`, `registerMenu`, `storage` and `onChange` after a set that changes the value; `game.time`, `game.packs` (`env.pack`), `game.keybindings`, `ui.controls`, `ui.combat`; `ApplicationV2`, `HandlebarsApplicationMixin` and `DialogV2` (prompt, wait, confirm, query) answered from `env.dialogAnswers` and recorded in `env.dialogs`; `foundry.utils.getRoute` and `Color` (a light's `config.color.css`); `Roll.replaceFormulaData`, `Roll.safeEval` and max/min/floor/ceil/round/abs in formulas; `ChatMessage.getSpeakerActor` and `getWhisperRecipients`.
