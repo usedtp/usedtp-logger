@@ -21,11 +21,13 @@
 //    them and throws the first error, so a broken handler fails the test instead of vanishing.
 //  - globalThis.UsedtpLogger: forModule (the template diag.mjs path), gm (the real GM request helper), selfTest.register.
 //
+// More (1.15.0): settings defs and onChange, dialogs, targets, walls and grid, packs, dnd5e cards: world-more.mjs.
 // Builders (env.actor, env.item, env.scene, env.token, env.message) set the world up without hooks or permission checks,
 // as if it existed before the test. Code under test goes through the document API and gets hooks and checks.
 import { installFoundry, OWNERSHIP, REPORT_OUTCOMES } from "./foundry-mock.mjs";
 import * as U from "./utils.mjs";
 import * as gmRequest from "../scripts/gm-request.mjs";
+import { installMore, mathExpression, getSpeakerActor, Color } from "./world-more.mjs";
 
 export { REPORT_OUTCOMES };
 
@@ -77,11 +79,18 @@ export class Document {
     this.flags = {};
     this.ownership = { default: OWNERSHIP.NONE };
     U.mergeObject(this, rest, { performDeletions: true });
+    this._kitPrepare(true);
   }
+
+  /** Schema work Foundry does on data (defaults, data classes); created: true when the document is built. */
+  _kitPrepare(created) {}
 
   get documentName() { return this.constructor.documentName; }
   get id() { return this._id; }
-  get uuid() { return this.parent ? `${this.parent.uuid}.${this.documentName}.${this.id}` : `${this.documentName}.${this.id}`; }
+  get uuid() {
+    if (this.pack) return `Compendium.${this.pack}.${this.documentName}.${this.id}`;
+    return this.parent ? `${this.parent.uuid}.${this.documentName}.${this.id}` : `${this.documentName}.${this.id}`;
+  }
   get isEmbedded() { return !!this.parent; }
   get collection() { return this.parent ? this.parent.getEmbeddedCollection(this.documentName) : worldCollection(this.documentName); }
 
@@ -202,6 +211,7 @@ export class Document {
       }
       const { _id: _, ...apply } = changes;
       U.mergeObject(doc, apply, { performDeletions: true });
+      doc._kitPrepare(false);
       env.updates.push({ name, id: doc.id, uuid: doc.uuid, changes: U.deepClone(changes) });
       globalThis.Hooks.callAll(`update${name}`, doc, changes, options, user?.id);
       out.push(doc);
@@ -254,7 +264,17 @@ function define(name, Base = Document, body = {}) {
   return C;
 }
 
+/** A derived value a test may set: the set value replaces the getter on that document. */
+const own = (doc, name, value) => Object.defineProperty(doc, name, { value, writable: true, configurable: true, enumerable: false });
+const hasPlayerOwner = actor => !!actor && globalThis.game.users.contents.some(u => !u.isGM && actor.testUserPermission(u, "OWNER"));
+
 export const Actor = define("Actor", Document, {
+  /** A player (not a GM) owns this actor. */
+  get hasPlayerOwner() { return hasPlayerOwner(this); },
+  set hasPlayerOwner(v) { own(this, "hasPlayerOwner", v); },
+  /** Status ids of its enabled effects, as Foundry derives them. A test may set a Set instead. */
+  get statuses() { return new Set(this.effects.filter(ef => !ef.disabled).flatMap(ef => [...(ef.statuses ?? [])])); },
+  set statuses(v) { own(this, "statuses", v); },
   /** Tokens of this actor on the viewed scene. */
   getActiveTokens(linked = false, document = false) {
     const scene = globalThis.canvas?.scene ?? globalThis.game.scenes.viewed;
@@ -266,10 +286,25 @@ export const Item = define("Item", Document, {
   get actor() { return this.parent instanceof Actor ? this.parent : null; }
 });
 export const ActiveEffect = define("ActiveEffect");
-export const Scene = define("Scene");
+export const Scene = define("Scene", Document, {
+  get isView() { return globalThis.game.scenes.viewed === this; },
+  set isView(v) { own(this, "isView", v); }
+});
 export const TokenDocument = define("Token", Document, {
   get actor() { return globalThis.game.actors.get(this.actorId) ?? null; },
   get scene() { return this.parent; },
+  get isLinked() { return !!this.actorLink; },
+  set isLinked(v) { own(this, "isLinked", v); },
+  get hasPlayerOwner() { return hasPlayerOwner(this.actor); },
+  set hasPlayerOwner(v) { own(this, "hasPlayerOwner", v); },
+  /** Center of the token in pixels, from data (x, y, width, height, elevation) or its own. */
+  getCenterPoint(data = {}) {
+    const size = this.parent?.grid?.size ?? 100;
+    const d = { x: this.x, y: this.y, width: this.width, height: this.height, elevation: this.elevation, ...data };
+    return { x: d.x + (d.width ?? 1) * size / 2, y: d.y + (d.height ?? 1) * size / 2, elevation: d.elevation ?? 0 };
+  },
+  /** Measures waypoints ({ x, y, elevation } top-left points) with canvas.grid.measurePath. */
+  measureMovementPath(waypoints, options = {}) { return globalThis.canvas.grid.measurePath(waypoints.map(w => this.getCenterPoint(w)), options); },
   /** The canvas placeable, when this token's scene is on the canvas (env.view). */
   get object() { return globalThis.canvas?.scene === this.parent ? globalThis.canvas.tokens.get(this.id) ?? null : null; },
   getUserLevel(user = globalThis.game.user) {
@@ -278,7 +313,18 @@ export const TokenDocument = define("Token", Document, {
   }
 });
 export const Combat = define("Combat", Document, {
-  get combatant() { return this.combatants.get(this.current?.combatantId) ?? null; }
+  get combatant() { return this.combatants.get(this.current?.combatantId) ?? null; },
+  /** As Foundry: the Scene document; toObject() keeps its id. Setting takes an id or a Scene. */
+  get scene() { return this._sceneId ? globalThis.game.scenes.get(this._sceneId) ?? null : null; },
+  set scene(v) { own(this, "_sceneId", typeof v === "string" ? v : v?.id ?? null); },
+  toObject() { return { ...Document.prototype.toObject.call(this), scene: this._sceneId ?? null }; },
+  /** As Foundry v14: combatStart with { round: 1, turn: 0 }, then that update. */
+  async startCombat() {
+    const updateData = { round: 1, turn: 0 };
+    globalThis.Hooks.callAll("combatStart", this, updateData);
+    await this.update(updateData);
+    return this;
+  }
 });
 export const Combatant = define("Combatant", Document, {
   get actor() { return this.token?.actor ?? globalThis.game.actors.get(this.actorId) ?? null; },
@@ -288,7 +334,14 @@ export const Macro = define("Macro");
 export const Folder = define("Folder");
 export const JournalEntry = define("JournalEntry");
 export const JournalEntryPage = define("JournalEntryPage");
-for (const n of ["AmbientLight", "Wall", "Tile", "Note", "Drawing", "Region", "MeasuredTemplate", "AmbientSound"]) define(n);
+/** Foundry's WallDocument schema defaults (CONST.WALL_SENSE_TYPES.NORMAL is 20). */
+const WALL_DEFAULTS = { move: 20, sight: 20, light: 20, sound: 20, door: 0, ds: 0, dir: 0 };
+define("Wall", Document, { _kitPrepare(created) { if (created) for (const [k, v] of Object.entries(WALL_DEFAULTS)) this[k] ??= v; } });
+/** An AmbientLight's config.color is a Color (.css) as in Foundry; toObject() keeps the string. */
+define("AmbientLight", Document, {
+  _kitPrepare() { const c = this.config?.color; if (c != null && !(c instanceof Color)) this.config.color = Color.from(c); }
+});
+for (const n of ["Tile", "Note", "Drawing", "Region", "MeasuredTemplate", "AmbientSound"]) define(n);
 
 /** Chat messages: author is a User (its id in toObject()), owned by the author, created by anyone. */
 export const ChatMessage = define("ChatMessage", Document, {
@@ -302,6 +355,13 @@ export const ChatMessage = define("ChatMessage", Document, {
   get isAuthor() { return this._author === userId(); },
   get visible() { return this.visibleTo(globalThis.game.user); },
   get isRoll() { return !!this.rolls?.length; },
+  /** dnd5e: the activity, item and actor a card belongs to, from flags.dnd5e and the speaker. */
+  getAssociatedActivity() { const u = this.flags?.dnd5e?.activity?.uuid; return u ? fromUuidSync(u) : null; },
+  getAssociatedItem() {
+    const u = this.flags?.dnd5e?.item?.uuid;
+    return this.getAssociatedActivity()?.item ?? (u ? fromUuidSync(u) : null);
+  },
+  getAssociatedActor() { return getSpeakerActor(this.speaker) ?? this.getAssociatedItem()?.actor ?? null; },
   toObject() {
     return { ...Document.prototype.toObject.call(this), author: this._author };
   }
@@ -361,8 +421,9 @@ export class Roll {
       this.terms.push({ number, faces, results, get total() { return this.results.reduce((s, r) => s + r.result, 0); } });
       return `(${number * Math.ceil((faces + 1) / 2)})`;
     });
-    if (!/^[\d\s+\-*/().]*$/.test(expr)) throw new Error(`kit Roll cannot evaluate "${this.formula}"`);
-    const computed = Number(Function(`"use strict"; return (${expr || 0});`)());
+    const js = mathExpression(expr); // max, min, floor, ceil, round, abs as Foundry's Math terms
+    if (js === null) throw new Error(`kit Roll cannot evaluate "${this.formula}"`);
+    const computed = Number(Function(`"use strict"; return (${js || 0});`)());
     if (queued !== undefined && this.terms.length === 1 && this.terms[0].number === 1) this.terms[0].results[0].result += queued - computed;
     this._total = queued ?? computed;
     this._evaluated = true;
@@ -380,10 +441,18 @@ export class Roll {
 /** fromUuidSync for world and embedded documents: "Actor.a", "Actor.a.Item.i", "Scene.s.Token.t". */
 export function fromUuidSync(uuid) {
   if (typeof uuid !== "string" || !uuid) return null;
-  const parts = uuid.split(".");
-  if (parts[0] === "Compendium" || parts.length % 2) return null;
-  let doc = worldCollection(parts[0])?.get(parts[1]) ?? null;
+  if (env?.uuids?.has(uuid)) return env.uuids.get(uuid);
+  let parts = uuid.split(".");
+  let doc;
+  if (parts[0] === "Compendium") {
+    if (parts.length < 5) return null;
+    doc = globalThis.game.packs?.get(`${parts[1]}.${parts[2]}`)?.get(parts[4]) ?? null;
+    parts = parts.slice(3);
+  } else doc = worldCollection(parts[0])?.get(parts[1]) ?? null;
+  if (parts.length % 2) return null;
   for (let i = 2; doc && i < parts.length; i += 2) {
+    // dnd5e activities live in item.system.activities (env.activity), not in an embedded collection.
+    if (parts[i] === "Activity") { doc = doc.system?.activities?.get?.(parts[i + 1]) ?? null; continue; }
     try { doc = doc.getEmbeddedCollection(parts[i]).get(parts[i + 1]) ?? null; } catch { return null; }
   }
   return doc;
@@ -550,25 +619,82 @@ export function installWorld(o = {}) {
   e.view = scene => {
     g.scenes.viewed = scene;
     const size = scene.grid.size;
-    const placeable = t => ({
-      id: t.id, document: t, get actor() { return t.actor; }, get name() { return t.name; },
-      get x() { return t.x; }, get y() { return t.y; }, get w() { return t.width * size; }, get h() { return t.height * size; },
-      get center() { return { x: t.x + t.width * size / 2, y: t.y + t.height * size / 2 }; }, controlled: false, visible: !t.hidden
-    });
+    const distance = scene.grid.distance;
+    const type = scene.grid.type ?? 1;
     const cache = new WeakMap();
-    const placeableFor = t => { if (!cache.has(t)) cache.set(t, placeable(t)); return cache.get(t); };
+    const user = () => g.user;
+    /** A placeable on a layer: document, id, controlled, control(), release(). */
+    const base = (doc, layer) => ({
+      id: doc.id, document: doc, controlled: false, get scene() { return doc.parent; },
+      control({ releaseOthers = true } = {}) { if (releaseOthers) layer.releaseAll(); this.controlled = true; return true; },
+      release() { this.controlled = false; return true; }
+    });
+    const tokenPlaceable = (t, layer) => Object.assign(base(t, layer), {
+      get actor() { return t.actor; }, get name() { return t.name; },
+      get x() { return t.x; }, get y() { return t.y; }, get w() { return t.width * size; }, get h() { return t.height * size; },
+      get center() { return { x: t.x + t.width * size / 2, y: t.y + t.height * size / 2 }; }, visible: !t.hidden,
+      getCenterPoint(data = {}) { return t.getCenterPoint(data); },
+      /** The users targeting this token. */
+      get targeted() { return new Set(g.users.contents.filter(u => u.targets?.has(this))); },
+      setTarget(targeted = true, { user: u = user(), releaseOthers = true } = {}) {
+        const ids = releaseOthers ? [] : [...(u.targets ?? [])].map(p => p.id).filter(id => id !== t.id);
+        if (targeted) ids.push(t.id);
+        u.updateTokenTargets?.(ids);
+      }
+    });
+    const layer = (coll, make) => {
+      const L = {
+        get placeables() { return coll().map(d => { if (!cache.has(d)) cache.set(d, make(d, L)); return cache.get(d); }); },
+        get controlled() { return this.placeables.filter(p => p.controlled); },
+        get: id => { const d = coll().find(x => x.id === id); return d ? L.placeables.find(p => p.document === d) : undefined; },
+        releaseAll() { for (const p of this.placeables) p.controlled = false; }
+      };
+      return L;
+    };
+    /** Grid offset ({ i, j, k }) of a point ({ x, y, elevation }) or offset ({ i, j, k }). k counts grid units of height. */
+    const offset = p => ("i" in p ? { i: p.i, j: p.j, k: p.k ?? 0 } : { i: Math.floor(p.y / size), j: Math.floor(p.x / size), k: Math.round((p.elevation ?? 0) / distance) });
     globalThis.canvas = {
       ready: true, scene,
-      grid: { size, distance: scene.grid.distance, units: scene.grid.units, type: scene.grid.type },
-      dimensions: { size, distance: scene.grid.distance, width: scene.width, height: scene.height, sceneWidth: scene.width, sceneHeight: scene.height },
-      tokens: {
-        get placeables() { return scene.tokens.map(placeableFor); },
-        get controlled() { return this.placeables.filter(p => p.controlled); },
-        get: id => (scene.tokens.get(id) ? placeableFor(scene.tokens.get(id)) : undefined)
-      }
+      grid: {
+        size, sizeX: size, sizeY: size, distance, units: scene.grid.units, type,
+        isGridless: type === 0, isSquare: type === 1, isHexagonal: type > 1,
+        getOffset: p => { const o = offset(p); return { i: o.i, j: o.j }; },
+        getCenterPoint: c => { const o = offset(c); return { x: o.j * size + size / 2, y: o.i * size + size / 2 }; },
+        getTopLeftPoint: c => { const o = offset(c); return { x: o.j * size, y: o.i * size }; },
+        /**
+         * As v14 measurePath on a square grid with 5e diagonals (each diagonal step costs 1), height included;
+         * gridless measures straight lines. Returns { distance, cost, spaces, diagonals, waypoints, segments }.
+         */
+        measurePath(waypoints = []) {
+          const segments = [];
+          for (let n = 1; n < waypoints.length; n++) {
+            const a = waypoints[n - 1], b = waypoints[n];
+            let spaces, dist;
+            if (type === 0 && !("i" in a)) {
+              const px = Math.hypot(b.x - a.x, b.y - a.y, ((b.elevation ?? 0) - (a.elevation ?? 0)) / distance * size);
+              spaces = px / size; dist = spaces * distance;
+            } else {
+              const p = offset(a), q = offset(b);
+              spaces = Math.max(Math.abs(q.i - p.i), Math.abs(q.j - p.j), Math.abs(q.k - p.k));
+              dist = spaces * distance;
+            }
+            segments.push({ from: a, to: b, distance: dist, cost: dist, spaces });
+          }
+          const sum = k => segments.reduce((s, x) => s + x[k], 0);
+          let run = 0;
+          const points = waypoints.map((w, n) => { if (n) run += segments[n - 1].distance; return { ...w, distance: run, cost: run }; });
+          return { distance: sum("distance"), cost: sum("cost"), spaces: sum("spaces"), diagonals: 0, waypoints: points, segments };
+        }
+      },
+      dimensions: { size, distance, width: scene.width, height: scene.height, sceneWidth: scene.width, sceneHeight: scene.height },
+      walls: null, lighting: null
     };
+    globalThis.canvas.tokens = layer(() => scene.tokens.contents, tokenPlaceable);
+    globalThis.canvas.walls = layer(() => scene.walls.contents, base);
+    globalThis.canvas.lighting = layer(() => scene.lights.contents, base);
     return globalThis.canvas;
   };
 
+  installMore(e, { Collection, Document, Item, ActiveEffect, ChatMessage, Roll, classes });
   return e;
 }
