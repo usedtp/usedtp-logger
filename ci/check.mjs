@@ -6,7 +6,7 @@
 // In a module repo: "check": "node node_modules/usedtp-logger/ci/check.mjs" in package.json scripts.
 // Lint tools are installed once into LINT_DIR (default: <tmp>/usedtp-lint-<versions>); set USEDTP_LINT_DIR to move it.
 import { readdirSync, readFileSync, existsSync, copyFileSync, statSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -38,9 +38,26 @@ function files(dir) {
   return out;
 }
 
+/**
+ * Relative import paths in scripts/ that name no file. node --check does not resolve imports, and a dynamic
+ * import() of a missing file fails only when it runs: logger 1.12.0 shipped import("./reports-app.mjs") from
+ * scripts/selftest/, which Foundry could not load (live self-test B29, 2026-12-12).
+ */
+export function missingImports(dir) {
+  const bad = [];
+  const re = /(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s*)(["'])(\.{1,2}\/[^"'\n]+)\1/gm;
+  for (const f of files(dir)) {
+    if (!f.startsWith(join(dir, "scripts"))) continue;
+    const src = readFileSync(f, "utf8");
+    for (const m of src.matchAll(re)) if (!existsSync(join(dirname(f), m[2]))) bad.push(`${f}: import "${m[2]}" names no file`);
+  }
+  return bad;
+}
+
 function syntax(dir) {
   const bad = [];
   for (const f of files(dir)) { const r = run(process.execPath, ["--check", f]); if (!r.ok) bad.push(r.out); }
+  bad.push(...missingImports(dir));
   return { ok: !bad.length, out: bad.join("\n") };
 }
 

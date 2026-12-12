@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.1
+- Fixed: the self-test step "Viewer: 60 entries scroll, and both export buttons are there (B29)" failed with "Failed to fetch dynamically imported module .../scripts/selftest/reports-app.mjs". The step imported `./reports-app.mjs` from `scripts/selftest/`, where no such file is; it is `../reports-app.mjs`. The viewer itself was never affected. `npm run check` (syntax step) now fails any relative import in scripts/ that names no file, in every repo that uses it.
+- Test kit, to match Foundry v14 as the 1.12.0 live run found it: update hooks see a deleted key as `key: ForcedDeletion` (`foundry.data.operators.ForcedDeletion`, JSON `{"__$OPERATOR$__":"ForcedDeletion"}`), not `"-=key"`; an update that changes nothing fires `preUpdate` (then no update hook, returns undefined). New in the kit: the global `_del`, `foundry.data.operators.ForcedDeletion`, and `mergeObject`'s `applyOperators` option. `"-=key"` input still works.
+- Self-test: the kit contract step also checks what `preUpdateItem` receives, for a real and a no-change update, and ignores key order.
+
 ## 1.12.0
 - Fixed: after a dry run, a module's GM requests kept running the branch copy's handlers until the page was reloaded, because a second registration of the same request replaces the first. A dry run now puts the installed copy's GM requests back when it ends, also when setup fails. New `keepRegistrations(moduleId)` in `scripts/gm-request.mjs`.
 

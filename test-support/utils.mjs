@@ -4,6 +4,30 @@
 const isObject = v => v !== null && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
 export const isPlainObject = isObject;
 
+/**
+ * Foundry v14 marks a deleted field in update changes with foundry.data.operators.ForcedDeletion, not a "-=key" key:
+ * the live self-test saw updateItem changes {"c":3,"a":{"__$OPERATOR$__":"ForcedDeletion"}} for an update of
+ * { "-=a": null, c: 3 }. The kit reports deletions the same way. Input may be "-=key" (deprecated in v14, gone in
+ * v16) or key: _del (the global ForcedDeletion instance). ForcedReplacement ("==key", _replace) is not modelled.
+ */
+export class ForcedDeletion {
+  toJSON() { return { __$OPERATOR$__: "ForcedDeletion", value: undefined }; }
+  static create() { return DELETION; }
+}
+export const DELETION = Object.freeze(new ForcedDeletion());
+export const isDeletion = v => v instanceof ForcedDeletion;
+
+/** Changes as Foundry hands them to update hooks: each "-=key" becomes key: ForcedDeletion, after the other keys. */
+export function markDeletions(changes) {
+  const out = {}, dels = [];
+  for (const [k, v] of Object.entries(changes ?? {})) {
+    if (k.startsWith("-=")) dels.push(k.slice(2));
+    else out[k] = isObject(v) ? markDeletions(v) : v;
+  }
+  for (const k of dels) out[k] = DELETION;
+  return out;
+}
+
 export function getProperty(obj, path) {
   if (obj == null) return undefined;
   if (!String(path).includes(".") ) return obj[path];
@@ -96,11 +120,12 @@ export function objectsEqual(a, b) {
 }
 
 /**
- * Foundry's mergeObject: other's dotted keys are expanded, objects merge recursively, "-=key" deletes key
- * when performDeletions is true, "==key" replaces key whole. Returns original (changed in place unless inplace is false).
+ * Foundry's mergeObject: other's dotted keys are expanded, objects merge recursively, "-=key" or key: _del deletes key
+ * when applyOperators (or the deprecated performDeletions) is true, "==key" replaces key whole. Returns original (changed in place unless inplace is false).
  */
 export function mergeObject(original, other = {}, options = {}, _d = 0) {
-  const { insertKeys = true, insertValues = true, overwrite = true, recursive = true, inplace = true, performDeletions = false } = options;
+  const { insertKeys = true, insertValues = true, overwrite = true, recursive = true, inplace = true } = options;
+  const performDeletions = options.applyOperators ?? options.performDeletions ?? false; // v14 renamed it applyOperators
   other = other ?? {};
   // original may be a document (a class instance); other must be plain data.
   if (original === null || typeof original !== "object" || Array.isArray(original) || !isObject(other)) throw new Error("One of original or other are not Objects!");
@@ -109,6 +134,7 @@ export function mergeObject(original, other = {}, options = {}, _d = 0) {
   const inner = { ...options, inplace: true };
   for (const [k, v] of Object.entries(other)) {
     if (performDeletions && k.startsWith("-=")) { delete original[k.slice(2)]; continue; }
+    if (performDeletions && isDeletion(v)) { delete original[k]; continue; }
     if (performDeletions && k.startsWith("==")) { original[k.slice(2)] = deepClone(v); continue; }
     if (!Object.prototype.hasOwnProperty.call(original, k)) {
       // Foundry: insertKeys governs new keys at the top level, insertValues below it.
@@ -130,6 +156,10 @@ export function diffObject(original, other, { inner = false, deletionKeys = fals
       if (deletionKeys) out[k] = v;
       else if (k.startsWith("-=") && Object.prototype.hasOwnProperty.call(original ?? {}, k.slice(2))) out[k] = v;
       else if (k.startsWith("==")) out[k] = v;
+      continue;
+    }
+    if (isDeletion(v)) {
+      if (deletionKeys || Object.prototype.hasOwnProperty.call(original ?? {}, k)) out[k] = v;
       continue;
     }
     if (inner && !(k in (original ?? {}))) continue;

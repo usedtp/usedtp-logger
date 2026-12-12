@@ -11,8 +11,9 @@
 //    JournalEntry and scene children (lights, walls, tiles, notes, drawings, regions, templates, sounds), with uuid,
 //    parent, toObject() (keeps _id, includes embedded arrays), getFlag/setFlag/unsetFlag.
 //  - create/update/delete, static or embedded, fire pre<Name> (false cancels) then <name>Document hooks with
-//    (doc, data|changes, options, userId). update expands dotted keys, diffs (no change: no hook, returns undefined),
-//    merges deeply and honours "-=key" deletion. create drops _id unless { keepId: true }.
+//    (doc, data|changes, options, userId). update expands dotted keys, diffs, merges deeply and honours "-=key"
+//    deletion. As in v14, hooks see a deleted key as key: ForcedDeletion (utils.isDeletion), not "-=key", and an update
+//    that changes nothing fires preUpdate only and returns undefined. create drops _id unless { keepId: true }.
 //  - Permissions: a user who does not own a document (GM excepted) gets an error on update or delete, as in Foundry.
 //    Embedded documents and tokens use their actor's or parent's ownership. Chat messages belong to their author.
 //  - fromUuid / fromUuidSync, ChatMessage.getSpeaker, Roll (see Roll below), deep mergeObject, expandObject.
@@ -184,11 +185,21 @@ export class Document {
       if (!doc) throw new Error(`${name} "${raw._id}" does not exist${parent ? ` in ${parent.uuid}` : ""}`);
       if (!doc.canUserModify(user, "update")) throw permission(user, "update", doc);
       const { _id, ...rest } = U.expandObject(raw);
-      const changes = diff ? U.diffObject(doc.toObject(), rest) : rest;
-      for (const k of Object.values(EMBEDDED[name] ?? {})) delete changes[k];
-      if (U.isEmpty(changes)) continue;
-      changes._id = doc.id;
-      if (globalThis.Hooks.call(`preUpdate${name}`, doc, changes, options, user?.id) === false) continue;
+      const drop = c => { for (const k of Object.values(EMBEDDED[name] ?? {})) delete c[k]; return c; };
+      let changes = U.markDeletions(drop(diff ? U.diffObject(doc.toObject(), rest) : rest));
+      if (U.isEmpty(changes)) {
+        // Foundry v14 fires preUpdate on an update that changes nothing (live self-test), then no update hook.
+        const asked = U.markDeletions(drop(rest));
+        asked._id = doc.id;
+        if (globalThis.Hooks.call(`preUpdate${name}`, doc, asked, options, user?.id) === false) continue;
+        const { _id: _a, ...more } = asked;
+        changes = U.diffObject(doc.toObject(), more); // a preUpdate handler may have added a real change
+        if (U.isEmpty(changes)) continue;
+        changes._id = doc.id;
+      } else {
+        changes._id = doc.id;
+        if (globalThis.Hooks.call(`preUpdate${name}`, doc, changes, options, user?.id) === false) continue;
+      }
       const { _id: _, ...apply } = changes;
       U.mergeObject(doc, apply, { performDeletions: true });
       env.updates.push({ name, id: doc.id, uuid: doc.uuid, changes: U.deepClone(changes) });
@@ -400,6 +411,8 @@ export function installWorld(o = {}) {
     objectsEqual: U.objectsEqual, getProperty: U.getProperty, setProperty: U.setProperty, Collection
   });
   globalThis.Collection = Collection;
+  globalThis.foundry.data = { ...globalThis.foundry.data, operators: { ...globalThis.foundry.data?.operators, ForcedDeletion: U.ForcedDeletion } };
+  globalThis._del = U.DELETION; // v14 global: { key: _del } deletes key
 
   // Hooks as Foundry runs them: a throwing handler is reported and the others still run.
   const hooks = e.hooks;

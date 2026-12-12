@@ -8,7 +8,7 @@ import globals from "globals";
 /** Globals Foundry v14 and dnd5e 6.x put on window. Read-only: code never assigns them. */
 export const FOUNDRY = Object.fromEntries([
   // core objects
-  "game", "canvas", "ui", "foundry", "Hooks", "CONFIG", "CONST", "PIXI", "Handlebars", "fromUuid", "fromUuidSync",
+  "game", "canvas", "ui", "foundry", "Hooks", "CONFIG", "CONST", "PIXI", "Handlebars", "fromUuid", "fromUuidSync", "_del", "_replace",
   "getDocumentClass", "socketlib", "libWrapper",
   // document classes kept on window
   "Actor", "Item", "Scene", "Macro", "Folder", "Combat", "Combatant", "ActiveEffect", "ChatMessage", "User",
