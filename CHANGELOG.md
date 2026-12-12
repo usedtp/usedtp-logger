@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.16.0
+- The 2024 rules (2024 PHB, DMG and Monster Manual) are the rule set for every usedtp module. dnd5e ships its 2014 and 2024 content side by side, and a flight-plan self-test once took the 2014 Bulette. Three guards now stop that:
+  - CI: a new "2024 rules only" step in every module's check fails on a 2014 dnd5e compendium named in code, a search across every compendium (which includes the 2014 ones), or a 2014-only rules name (such as Use an Object, Ki Points, Half-Orc) in scripts, lang, data or templates. The names are in ci/rules-2014-terms.json, each checked absent from the 2024 books.
+  - Self-test kit: `t.items()` refuses a 2014 compendium and any item dnd5e stamps as made for the 2014 rules. New `t.find2024(type, name)` finds a document in the 2024 compendiums only, and returns null rather than fall back to 2014.
+  - Live self-test: two new steps check the world. dnd5e's Rules Version setting must be Modern (Legacy makes dnd5e itself use the 2014 rules), and no world item or actor's item may be made for the 2014 rules; the step lists each one it finds.
+- `UsedtpLogger.rules2024` tells module code which compendiums hold 2024 content (`isPack2024`, `isPack2014`, `packs()`).
+
 ## 1.15.1
 - The self-test whisper now has a line for every usedtp module, not only the ones that ran on this load:
   - A module already tested at its installed version shows "already tested at this version" with that result. Before, it left no line, so a module seemed to have dropped out.

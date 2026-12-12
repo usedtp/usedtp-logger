@@ -41,6 +41,8 @@ jobs:
         run: node "$CI_DIR/ci/check.mjs" --only syntax
       - name: Lint
         run: USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only lint
+      - name: 2024 rules only (no dnd5e 2014 content)
+        run: node "$CI_DIR/ci/check.mjs" --only rules2024
       - name: Install test dependencies
         run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
       - name: Tests
