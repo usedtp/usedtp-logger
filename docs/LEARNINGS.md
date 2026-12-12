@@ -74,3 +74,7 @@ Short facts that save the next session from rediscovering them. One line each: w
 - A page that is closing cannot finish an async write (a ChatMessage create goes over the socket after the page is gone), but a localStorage write in `beforeunload` is synchronous and lands. So the digest of a finished session is posted on the next GM load after a 2 h gap, and the session window ({ start, seen }) lives in the GM browser's localStorage with a 60 s heartbeat. (2026-12-12, inferred from how browsers unload; not checked live)
 - Wire chat card buttons in v14 with `renderChatMessageHTML(message, html)`, html an HTMLElement (foundry-vtt-types 14.370 client/hooks.d.mts:1415). (2026-12-12, read in the types)
 - tests/helpers/data-folder.mjs is an in-memory Data folder on the kit: what the logger uploads can be browsed and fetched back, so a test can write entries with the real Logger and read them with readRecent/readStatus. Use it instead of hand-stubbing browse and fetch per test. (2026-12-12)
+
+## Copy as bug ticket (1.14.0)
+- Copy text with `game.clipboard.copyPlainText(text)` (v14 `game.clipboard` is foundry.helpers.interaction.ClipboardHelper; foundry-vtt-types 14.370 client/game.d.mts:248). The viewer falls back to `navigator.clipboard.writeText`. The kit now has `game.clipboard` and records copies in `env.copied`. (2026-12-12, read in the types)
+- One release per feature with one fixed branch name: merge PR 1, then `git merge --ff-only origin/main` on the same branch and build feature 2 on top. Keep feature 2's files aside until then. (2026-12-12)

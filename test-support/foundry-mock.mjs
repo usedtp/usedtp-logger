@@ -30,7 +30,7 @@ const level = l => (typeof l === "string" ? OWNERSHIP[l] : l);
 export const REPORT_OUTCOMES = ["logged", "sent", "queued", "rejected"];
 
 export function installFoundry(o = {}) {
-  const env = { uploads: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [] };
+  const env = { uploads: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [], copied: [] };
   const userList = (o.users ?? [{ id: "gm1", name: "GM", isGM: true }, { id: "p1", name: "Player", isGM: false }])
     .map(u => ({ active: true, isGM: false, name: u.id, ...u }));
   const users = new Map(userList.map(u => [u.id, u]));
@@ -173,6 +173,8 @@ export function installFoundry(o = {}) {
       off: channel => socketListeners.delete(channel)
     },
     i18n: { localize: k => k, format: k => k, has: () => false },
+    // game.clipboard (ClipboardHelper in v14): copied text lands in env.copied.
+    clipboard: { copyPlainText: async text => { env.copied.push(String(text)); } },
     scenes: { viewed: null },
     messages: { contents: [], get: () => null },
     folders: { find: () => null }

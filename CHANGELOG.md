@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.0
+- New: **Copy as bug ticket** on every entry in usedtp Logs. It copies the entry as Markdown ready to paste into an issue or a build session: module and version, Foundry, system and Logger versions, user, time, scene, the module's last calls as numbered steps, the error's stack and the rest of the data (cut at 3000 characters).
+- Test kit: `game.clipboard.copyPlainText` (Foundry's ClipboardHelper); copied text lands in `env.copied`.
+
 ## 1.13.0
 - New: session digest. When a GM opens the world after a break of 2 hours or more, one card is whispered to the GMs with the last session's errors, warnings and reports per module, the most common messages, and Mark fixed / Won't fix for each module. A **Session digest** button in usedtp Logs (and `UsedtpLogger.digest()`) posts one for the session so far. New world setting **Session digest card** (default on) turns the automatic card off.
 
