@@ -36,6 +36,15 @@ test("a syntax error fails the syntax step and names the file", () => {
   assert.match(r.out, /scripts\/main\.mjs/);
 });
 
+test("an import path in scripts/ that names no file fails the syntax step (logger 1.12.0 viewer bug B29)", () => {
+  const dir = repo({ script: 'export const load = () => import("./parts/missing.mjs");\nimport { a } from "./here.mjs";\n' });
+  writeFileSync(join(dir, "scripts", "here.mjs"), "export const a = 1;\n");
+  const [r] = check(dir, ["syntax"]);
+  assert.equal(r.ok, false);
+  assert.match(r.out, /main\.mjs: import "\.\/parts\/missing\.mjs" names no file/);
+  assert.doesNotMatch(r.out, /here\.mjs/, "an import that resolves is not reported");
+});
+
 test("failing tests fail the tests step with their output", () => {
   const [r] = check(repo({ testCmd: "node -e \"console.log('FAIL x'); process.exit(1)\"" }), ["tests"]);
   assert.equal(r.ok, false);

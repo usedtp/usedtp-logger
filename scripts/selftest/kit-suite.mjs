@@ -129,7 +129,7 @@ export async function kitSuite(t) {
   });
 
   await t.step("Viewer: 60 entries scroll, and both export buttons are there (B29)", async () => {
-    const { LogViewer } = await import("./reports-app.mjs"); // this copy's own class, so a dry run tests the branch
+    const { LogViewer } = await import("../reports-app.mjs"); // this copy's own class, so a dry run tests the branch
     const view = new LogViewer();
     view.entries = Array.from({ length: 60 }, (_, i) => ({ id: `kit-${i}`, t: new Date(1e12 + i * 1000).toISOString(), level: "error", module: "kit", msg: `Kit entry ${i}` }));
     view.status = {};

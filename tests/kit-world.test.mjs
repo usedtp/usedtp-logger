@@ -2,7 +2,7 @@
 // Each case states the Foundry v14 behaviour it copies; the live step "kit matches Foundry" checks the same on real Foundry.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installWorld, installFoundry, Actor, ChatMessage, Roll } from "../test-support/kit.mjs";
+import { installWorld, installFoundry, Actor, ChatMessage, Roll, utils } from "../test-support/kit.mjs";
 
 const world = (o = {}) => installWorld({ users: [{ id: "gm", name: "GM", isGM: true }, { id: "p1", name: "P1" }, { id: "p2", name: "P2" }], ...o });
 const record = (...names) => {
@@ -65,7 +65,7 @@ test("update expands dotted keys, merges deeply, and fires the hooks with only w
   assert.deepEqual(fired.map(f => f[2]), [{ system: { hp: { value: 7 } }, _id: hero.id }, { system: { hp: { value: 7 } }, _id: hero.id }]);
 });
 
-test("an update that changes nothing fires no hook and returns undefined", async () => {
+test("an update that changes nothing fires no update hook and returns undefined", async () => {
   const env = world();
   const hero = env.actor({ name: "Hero" });
   const fired = record("updateActor");
@@ -82,6 +82,50 @@ test('"-=key" removes a flag; unsetFlag does the same', async () => {
   assert.equal(hero.getFlag("mod", "a"), undefined);
   await hero.setFlag("mod", "deep.x", 1);
   assert.equal(hero.getFlag("mod", "deep.x"), 1);
+});
+
+test('update hooks see a deleted key as Foundry v14 does: key: ForcedDeletion, not "-=key"', async () => {
+  const env = world();
+  const hero = env.actor({ name: "Hero", flags: { mod: { a: 1, b: 2 } } });
+  const fired = record("preUpdateActor", "updateActor");
+  await hero.update({ "flags.mod.-=a": null, "flags.mod.c": 3 });
+  for (const [, , changes] of fired) {
+    assert.equal(JSON.stringify(changes.flags.mod), '{"c":3,"a":{"__$OPERATOR$__":"ForcedDeletion"}}');
+    assert.ok(utils.isDeletion(changes.flags.mod.a));
+    assert.ok(!("-=a" in changes.flags.mod));
+  }
+  assert.ok(utils.isDeletion(env.updates.at(-1).changes.flags.mod.a), "env.updates records it the same way");
+  assert.deepEqual(hero.flags.mod, { b: 2, c: 3 });
+});
+
+test("key: _del deletes the key, like \"-=key\"; mergeObject takes applyOperators", async () => {
+  const env = world();
+  const hero = env.actor({ name: "Hero", flags: { mod: { a: 1, b: 2 } } });
+  assert.ok(_del instanceof foundry.data.operators.ForcedDeletion);
+  await hero.update({ "flags.mod.a": _del });
+  assert.deepEqual(hero.flags.mod, { b: 2 });
+  assert.equal(await hero.update({ "flags.mod.a": _del }), undefined, "deleting a missing key changes nothing");
+  assert.deepEqual(foundry.utils.mergeObject({ k1: 1, k2: 2 }, { k1: _del }, { applyOperators: true }), { k2: 2 });
+});
+
+test("an update that changes nothing fires preUpdate only, with what was asked, and returns undefined", async () => {
+  const env = world();
+  const hero = env.actor({ name: "Hero", flags: { mod: { c: 3 } } });
+  const fired = record("preUpdateActor", "updateActor");
+  assert.equal(await hero.update({ "flags.mod.c": 3 }), undefined);
+  assert.deepEqual(fired.map(f => f[0]), ["preUpdateActor"]);
+  assert.deepEqual(fired[0][2], { flags: { mod: { c: 3 } }, _id: hero.id });
+  assert.equal(env.updates.length, 0);
+});
+
+test("a preUpdate handler that adds a change to a no-change update gets it saved", async () => {
+  const env = world();
+  const hero = env.actor({ name: "Hero", flags: { mod: { c: 3 } } });
+  Hooks.on("preUpdateActor", (doc, changes) => { changes.flags.mod.d = 4; });
+  const fired = record("updateActor");
+  assert.equal(await hero.update({ "flags.mod.c": 3 }), hero);
+  assert.deepEqual(hero.flags.mod, { c: 3, d: 4 });
+  assert.deepEqual(fired[0][2], { flags: { mod: { d: 4 } }, _id: hero.id });
 });
 
 test("deleting fires preDelete and delete hooks and removes the document", async () => {
