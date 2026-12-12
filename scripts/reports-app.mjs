@@ -1,5 +1,6 @@
 import { MODULE_ID, RECENT_DAYS, readRecent, readStatus, setStatus, flush, entriesToText } from "./core.mjs";
 import { postDigest } from "./digest.mjs";
+import { ticketText } from "./ticket.mjs";
 
 /** GM window: every logged warning, error and report from all usedtp modules. */
 const { ApplicationV2 } = foundry.applications.api;
@@ -168,6 +169,7 @@ export class LogViewer extends ApplicationV2 {
       go.disabled = !game.messages?.get(messageId);
       actions.append(go);
     }
+    actions.append(button(loc("copyTicket"), () => this.copyTicket(e)));
     if (!st) {
       actions.append(
         button(loc("markFixed"), () => this.mark(e, { s: "fixed", v: e.versions?.module })),
@@ -182,6 +184,19 @@ export class LogViewer extends ApplicationV2 {
   async mark(e, status) {
     try { this.status = await setStatus(e.id, status); } catch (err) { ui.notifications.error(String(err?.message ?? err)); }
     this.render();
+  }
+
+  /** Copies the entry as a Markdown bug ticket. */
+  async copyTicket(e) {
+    const text = ticketText(e, this.status[e.id]);
+    try {
+      if (game.clipboard?.copyPlainText) await game.clipboard.copyPlainText(text);
+      else await globalThis.navigator.clipboard.writeText(text);
+      ui.notifications?.info(loc("ticketCopied"));
+    } catch (err) {
+      ui.notifications?.error(loc("ticketFailed"));
+    }
+    return text;
   }
 
   /** Whispers the session digest card to the GMs. */

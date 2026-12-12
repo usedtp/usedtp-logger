@@ -67,7 +67,10 @@
       "notInLog": "That message is not in the chat log.",
       "loadOlder": "Load older days",
       "showing": "Showing {shown} of {total}. Filter by module or type to see the rest.",
-      "digest": "Session digest"
+      "digest": "Session digest",
+      "copyTicket": "Copy as bug ticket",
+      "ticketCopied": "Bug ticket copied. Paste it into an issue or a build session.",
+      "ticketFailed": "Could not copy to the clipboard. Use Export text instead."
     },
     "selfTest": {
       "auto": {

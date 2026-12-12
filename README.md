@@ -23,7 +23,7 @@ Modules that use it list it under `relationships.requires`, so Foundry installs 
 - **Log info to file** (default off): normal actions. Warnings, errors and reports are always written.
 - **Log debug to file** (default off): turn on only while chasing a problem.
 - **Session digest card** (world, default on): see Session digest below.
-- **Log viewer** (GM): filter by module and type, mark Fixed or Won't fix, Export JSON or text of what is shown.
+- **Log viewer** (GM): filter by module and type, mark Fixed or Won't fix, Export JSON or text of what is shown. **Copy as bug ticket** on any entry copies it as Markdown, ready to paste into a GitHub issue or a build session: the module and its version, Foundry, system and Logger versions, who, when and which scene, the module's last calls as steps, the error's stack and the data.
 - **Error / Unclear** (everyone): send a report for any registered module.
 
 ## Session digest

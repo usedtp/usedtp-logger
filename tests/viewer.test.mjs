@@ -19,7 +19,9 @@ const node = tag => ({
 globalThis.document = { createElement: node, createTextNode: t => ({ textContent: t }) };
 const saved = [];
 globalThis.foundry = { applications: { api: { ApplicationV2: class { render() { this.rendered = (this.rendered ?? 0) + 1; } } } }, utils: { saveDataToFile: (...a) => saved.push(a) } };
-globalThis.game = { i18n: { localize: k => k, format: k => k }, messages: { get: () => null } };
+const copied = [], notices = [];
+globalThis.game = { i18n: { localize: k => k, format: k => k }, messages: { get: () => null }, clipboard: { copyPlainText: async t => { copied.push(t); } } };
+globalThis.ui = { notifications: { info: m => notices.push(m), error: m => notices.push(m) } };
 const { LogViewer } = await import("../scripts/reports-app.mjs");
 
 const all = (n, out = []) => { out.push(n); (n.children ?? []).forEach(c => all(c, out)); return out; };
@@ -73,3 +75,15 @@ test("more than 300 entries: the viewer says how many it shows; older days get a
   assert.ok(!buttons(await view._renderHTML()).some(b => b.textContent === "USEDTPLOG.viewer.loadOlder"), "no older days: no button");
 });
 
+test("every card has Copy as bug ticket; it copies the entry as a ticket and says so", async () => {
+  for (const k of ["copyTicket", "ticketCopied", "ticketFailed", "digest"]) assert.ok(lang.USEDTPLOG.viewer[k], `lang key viewer.${k}`);
+  const view = new LogViewer();
+  view.entries = [entry(1, { versions: { module: "2.0.0", foundry: "14.370" } })];
+  const root = await view._renderHTML();
+  const copy = buttons(root).filter(b => b.textContent === "USEDTPLOG.viewer.copyTicket");
+  assert.equal(copy.length, 1);
+  await copy[0].listeners.click();
+  assert.match(copied.at(-1), /^## mod-a 2\.0\.0: m1/);
+  assert.match(copied.at(-1), /Foundry: 14\.370/);
+  assert.equal(notices.at(-1), "USEDTPLOG.viewer.ticketCopied");
+});
