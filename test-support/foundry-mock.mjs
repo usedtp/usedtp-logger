@@ -58,6 +58,8 @@ export function installFoundry(o = {}) {
     const recent = [];
     const rec = lvl => (msg, err, data) => {
       recent.push({ t: new Date().toISOString(), level: lvl, msg: String(msg ?? "") });
+      // warn, info and debug take (msg, data) in the real Logger: data holds that second argument too ("err" stays for old tests).
+      if (lvl !== "error" && data === undefined && !(err instanceof Error)) data = err;
       env.logged.push({ module, level: lvl, msg, err, data });
       return Promise.resolve("logged");
     };

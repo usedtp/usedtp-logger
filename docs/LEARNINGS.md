@@ -78,3 +78,9 @@ Short facts that save the next session from rediscovering them. One line each: w
 ## Copy as bug ticket (1.14.0)
 - Copy text with `game.clipboard.copyPlainText(text)` (v14 `game.clipboard` is foundry.helpers.interaction.ClipboardHelper; foundry-vtt-types 14.370 client/game.d.mts:248). The viewer falls back to `navigator.clipboard.writeText`. The kit now has `game.clipboard` and records copies in `env.copied`. (2026-12-12, read in the types)
 - One release per feature with one fixed branch name: merge PR 1, then `git merge --ff-only origin/main` on the same branch and build feature 2 on top. Keep feature 2's files aside until then. (2026-12-12)
+
+## Kit gaps filled (1.15.0)
+- A kit getter must be configurable and come with a setter, because module helpers still set their own version: table-check and flight-plan assign `actor.statuses = new Set(...)` (a getter alone throws in strict mode), table-rules redefines `isSelf` without `configurable`. All 8 module suites pass with the new kit copied over their pinned one. (2026-12-12, ran each repo's npm test)
+- Kit `game.settings.set` calls `onChange` only while it is still `game.settings.set`; a helper that wraps set (wm5e) calls onChange itself, so it does not fire twice. (2026-12-12, tests/kit-more.test.mjs)
+- Signatures checked in foundry-vtt-types 14.370: `combatStart(combat, updateData)` (client/hooks.d.mts:1288), `ChatMessage.getSpeakerActor` (chat-message.d.mts:1238), `Roll.safeEval` and `replaceFormulaData` (roll.d.mts:315, 369), `getRoute(path, { prefix })` (common/utils/helpers.d.mts:360). Wall defaults (20 and 0), dnd5e card flags and grid measuring follow the module helpers, not a live run. (2026-12-12)
+

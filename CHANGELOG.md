@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.15.0
+- Test kit v2 (`installWorld`) now has the Foundry and dnd5e parts the module repos added themselves as KIT-GAP lines, in the shapes they used. Nothing changes in the module itself, and every module suite passes on it unchanged (8 repos, 1,404 tests).
+- Foundry: wall, door, disposition and grid constants; walls get Foundry's schema defaults (door 0, move/sight/light/sound 20); `isSelf`, `isActiveGM`, `targets` and `updateTokenTargets()` on users, iterable `game.users`; `game.settings.settings`, `menus`, `registerMenu`, `storage` and `onChange` after a set that changes the value; `game.time`, `game.packs` (`env.pack`), `game.keybindings`, `ui.controls`, `ui.combat`; `ApplicationV2`, `HandlebarsApplicationMixin` and `DialogV2` (prompt, wait, confirm, query) answered from `env.dialogAnswers` and recorded in `env.dialogs`; `foundry.utils.getRoute` and `Color` (a light's `config.color.css`); `Roll.replaceFormulaData`, `Roll.safeEval` and max/min/floor/ceil/round/abs in formulas; `ChatMessage.getSpeakerActor` and `getWhisperRecipients`.
+- Documents: `Actor#hasPlayerOwner` and `statuses` (from enabled effects), `Scene#isView`, `TokenDocument#isLinked`, `getCenterPoint`, `measureMovementPath`; `Combat#scene` is the Scene document (stored as its id) and `startCombat()` fires `combatStart`; canvas walls and lighting layers with `control()`, `release()`, `releaseAll()`; `canvas.grid` `measurePath`, `getOffset`, `getCenterPoint`, `getTopLeftPoint`.
+- dnd5e: `CONFIG.DND5E` basics, `env.activity(item, data)` (found by fromUuid at `<item uuid>.Activity.<id>`), `env.card(...)` with dnd5e card flags and `getAssociatedActivity/Item/Actor`, `env.effect(parent, data)`.
+- The logger stub's `warn`, `info` and `debug` now also put their second argument in `data` (as the real Logger's `(msg, data)`); `err` keeps it for older tests.
+
 ## 1.14.0
 - New: **Copy as bug ticket** on every entry in usedtp Logs. It copies the entry as Markdown ready to paste into an issue or a build session: module and version, Foundry, system and Logger versions, user, time, scene, the module's last calls as numbered steps, the error's stack and the rest of the data (cut at 3000 characters).
 - Test kit: `game.clipboard.copyPlainText` (Foundry's ClipboardHelper); copied text lands in `env.copied`.
