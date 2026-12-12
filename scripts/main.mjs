@@ -2,6 +2,7 @@ import * as core from "./core.mjs";
 import { registerMenus, LogViewer } from "./reports-app.mjs";
 import * as selfTest from "./selftest.mjs";
 import { registerGMRequest, requestGM } from "./gm-request.mjs";
+import * as digest from "./digest.mjs";
 
 const { MODULE_ID } = core;
 
@@ -14,6 +15,7 @@ const { MODULE_ID } = core;
  *   UsedtpLogger.forModule("my-module", { title });   // what templates/diag.mjs calls
  *   UsedtpLogger.selfTest.register("my-module", async t => { ... });   // live tests, see selftest.mjs
  *   UsedtpLogger.gm.register("my-module", "name", { validate, handler }); // GM side, in init
+ *   UsedtpLogger.digest();   // GM: whisper the session digest card now (errors, warnings, reports per module)
  *   const r = await UsedtpLogger.gm.request("my-module", "name", data);   // { ok, value } or { ok: false, reason }
  */
 const api = {
@@ -22,6 +24,7 @@ const api = {
   get: core.get,
   openReport: core.openReportDialog,
   openViewer: () => new LogViewer().render(true),
+  digest: (options = {}) => digest.postDigest(options),
   flush: core.flush,
   Logger: core.Logger,
   gm: { register: registerGMRequest, request: requestGM },
@@ -66,6 +69,14 @@ Hooks.once("init", () => {
     type: Boolean,
     default: false
   });
+  game.settings.register(MODULE_ID, "digestAuto", {
+    name: "USEDTPLOG.settings.digestAuto.name",
+    hint: "USEDTPLOG.settings.digestAuto.hint",
+    scope: "world",
+    config: true,
+    type: Boolean,
+    default: true
+  });
   core.registerEntryRequest();
   registerMenus();
   selfTest.registerSettings();
@@ -76,7 +87,12 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
   setTimeout(() => core.resendQueued(), 3000);
   Hooks.on("userConnected", (user, connected) => core.onUserConnected(user, connected));
-  globalThis.addEventListener?.("beforeunload", () => { core.flush(); });
+  globalThis.addEventListener?.("beforeunload", () => { core.flush(); digest.touchSession(); });
+  Hooks.on("renderChatMessageHTML", (message, html) => digest.bindCard(message, html));
+  setTimeout(() => {
+    const log = core.get(MODULE_ID);
+    log.guard("session digest", () => digest.startSession({ auto: game.settings.get(MODULE_ID, "digestAuto") !== false }), { notify: false });
+  }, 5000);
   try {
     selfTest.register(MODULE_ID, selfTest.kitSuite, { title: "usedtp Logger" });
   } catch (err) {

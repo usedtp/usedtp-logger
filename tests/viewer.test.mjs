@@ -41,13 +41,13 @@ test("opening the viewer draws the loading line before any file is read", async 
   assert.equal(reads, 1, "loading started, not awaited");
 });
 
-test("the bar has Refresh, Export JSON then Export text; Export text saves plain text of the shown entries", async () => {
+test("the bar has Refresh, Export JSON, Export text then Session digest; Export text saves plain text of the shown entries", async () => {
   for (const k of ["export", "exportText", "loading", "loadOlder", "showing"]) assert.ok(lang.USEDTPLOG.viewer[k], `lang key viewer.${k}`);
   const view = new LogViewer();
   view.entries = [entry(1), entry(2, { level: "info" })];
   const root = await view._renderHTML();
   const labels = buttons(root.children[0]).map(b => b.textContent);
-  assert.deepEqual(labels, ["USEDTPLOG.viewer.refresh", "USEDTPLOG.viewer.export", "USEDTPLOG.viewer.exportText"]);
+  assert.deepEqual(labels, ["USEDTPLOG.viewer.refresh", "USEDTPLOG.viewer.export", "USEDTPLOG.viewer.exportText", "USEDTPLOG.viewer.digest"]);
   buttons(root.children[0])[2].listeners.click();
   const [text, type] = saved.at(-1);
   assert.equal(type, "text/plain");
@@ -72,3 +72,4 @@ test("more than 300 entries: the viewer says how many it shows; older days get a
   view.entries = [entry(1)];
   assert.ok(!buttons(await view._renderHTML()).some(b => b.textContent === "USEDTPLOG.viewer.loadOlder"), "no older days: no button");
 });
+
