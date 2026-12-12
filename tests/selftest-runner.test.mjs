@@ -249,3 +249,26 @@ test("a step leaves no timer behind", async () => {
   assert.equal(r.passed, 1);
   assert.equal(after, before, `timers before ${before}, after ${after}`);
 });
+
+test("the whisper has a line for every module: ran now, already tested at this version, and none registered", async () => {
+  const realModules = game.modules;
+  const loggerDep = { requires: new Set([{ id: "usedtp-logger", type: "module" }]) };
+  const mods = new Map([
+    ["mod-ran", { id: "mod-ran", active: true, version: "1.0.0", title: "Mod Ran", relationships: loggerDep }],
+    ["mod-quiet", { id: "mod-quiet", active: true, version: "2.0.0", title: "Mod Quiet", relationships: loggerDep }],
+    ["mod-broken", { id: "mod-broken", active: true, version: "3.0.0", title: "Mod Broken", relationships: loggerDep }],
+    ["mod-other", { id: "mod-other", active: true, version: "1.0.0", title: "Not ours", relationships: { requires: new Set() } }]
+  ]);
+  game.modules = { get: id => mods.get(id) ?? realModules.get(id), values: () => mods.values() };
+  try {
+    selfTest.register("mod-quiet", async t => { await t.step("ok", async () => t.ok(true)); });
+    await selfTest.runPending();
+    selfTest.register("mod-ran", async t => { await t.step("ok", async () => t.ok(true)); });
+    await selfTest.runPending();
+    const text = whispers.at(-1).content;
+    assert.match(text, /Mod Ran [^:]*: 1 passed/, text);
+    assert.match(text, /Mod Quiet [^:]*: already tested at this version \(1 passed \/ 0 failed \/ 0 not run\), not run again/, text);
+    assert.match(text, /Mod Broken 3\.0\.0: no self-test registered this load/, text);
+    assert.doesNotMatch(text, /Not ours/, "a module that does not need usedtp Logger is left out");
+  } finally { game.modules = realModules; }
+});
