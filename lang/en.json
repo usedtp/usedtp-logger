@@ -34,6 +34,10 @@
       "persistDebug": {
         "name": "Log debug to file",
         "hint": "Write debug entries too. Turn on only while chasing a problem: it writes a lot."
+      },
+      "digestAuto": {
+        "name": "Session digest card",
+        "hint": "When a GM opens the world after a break of 2 hours or more, whisper the GM one card with the last session's errors, warnings and reports per module, with Mark fixed and Won't fix. The Session digest button in usedtp Logs posts one for the session so far at any time."
       }
     },
     "viewer": {
@@ -62,7 +66,8 @@
       "showMessage": "Show in chat",
       "notInLog": "That message is not in the chat log.",
       "loadOlder": "Load older days",
-      "showing": "Showing {shown} of {total}. Filter by module or type to see the rest."
+      "showing": "Showing {shown} of {total}. Filter by module or type to see the rest.",
+      "digest": "Session digest"
     },
     "selfTest": {
       "auto": {
@@ -74,6 +79,21 @@
       "someFailed": "usedtp self-test: some tests failed. See the whisper and usedtp Logs.",
       "dryRunBusy": "A self-test or dry run is already running in this browser. Wait for its result in chat.",
       "dryRunStarted": "{title} dry run ({tag}) started. Wait for the result in chat."
+    },
+    "digest": {
+      "title": "usedtp: session digest",
+      "range": "{since} to {until}",
+      "count_error": "{n} error(s)",
+      "count_report": "{n} report(s)",
+      "count_unclear": "{n} unclear",
+      "count_warn": "{n} warning(s)",
+      "more": "and {n} more different messages",
+      "markFixed": "Mark fixed",
+      "markWontfix": "Won't fix",
+      "markedFixed": "Marked fixed.",
+      "markedWontfix": "Marked won't fix.",
+      "openLog": "Open usedtp Logs",
+      "nothing": "usedtp: no errors, warnings or reports this session."
     }
   }
 }

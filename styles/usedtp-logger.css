@@ -16,3 +16,13 @@
 .usedtp-logger-report textarea { width: 100%; }
 .usedtp-logger-report label { display: block; margin-top: 4px; }
 .chat-log .ul-flash { outline: 3px solid #2e86c1; transition: outline 0.3s; }
+/* Session digest card in chat. */
+.usedtp-digest h3 { margin: 0 0 2px; }
+.usedtp-digest .ul-dg-range { font-size: 0.85em; font-style: italic; margin: 0 0 4px; }
+.usedtp-digest .ul-dg-module { border-left: 4px solid #c0392b; padding-left: 6px; margin: 6px 0; }
+.usedtp-digest .ul-dg-module h4 { margin: 0; border: none; }
+.usedtp-digest .ul-dg-module p, .usedtp-digest .ul-dg-module ul { margin: 2px 0; }
+.usedtp-digest .ul-dg-warn { color: #9a6408; }
+.usedtp-digest .ul-dg-n { font-weight: bold; }
+.usedtp-digest .ul-dg-marked { font-style: italic; }
+.usedtp-digest .ul-dg-actions { display: flex; gap: 4px; }

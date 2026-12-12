@@ -22,8 +22,17 @@ Modules that use it list it under `relationships.requires`, so Foundry installs 
 - **Console detail** (per browser): what shows in F12.
 - **Log info to file** (default off): normal actions. Warnings, errors and reports are always written.
 - **Log debug to file** (default off): turn on only while chasing a problem.
+- **Session digest card** (world, default on): see Session digest below.
 - **Log viewer** (GM): filter by module and type, mark Fixed or Won't fix, Export JSON or text of what is shown.
 - **Error / Unclear** (everyone): send a report for any registered module.
+
+## Session digest
+One card, whispered to the GMs, with a session's errors, warnings, Error/Unclear reports and unclear entries, grouped by module: how many of each, the 3 most common messages, and **Mark fixed** / **Won't fix** for each module (the same marks as the viewer; Mark fixed records each entry's module version). **Open usedtp Logs** opens the viewer. Entries already marked are left out.
+
+- A browser cannot post a chat card while the page closes, so the card for a finished night comes when a GM next opens the world after a break of 2 hours or more. A reload during play is the same session.
+- **Session digest** in the viewer's bar, or `UsedtpLogger.digest()` in a macro, posts one for the session so far at any time (for example at the end of the night). With nothing to show it says so instead of posting.
+- The session is kept per GM browser (local storage), so another browser or a cleared cache starts a new one.
+- Turn the automatic card off with **Session digest card**; the button still works.
 
 ## For module code
 ```js

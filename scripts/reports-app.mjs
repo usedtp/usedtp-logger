@@ -1,4 +1,5 @@
 import { MODULE_ID, RECENT_DAYS, readRecent, readStatus, setStatus, flush, entriesToText } from "./core.mjs";
+import { postDigest } from "./digest.mjs";
 
 /** GM window: every logged warning, error and report from all usedtp modules. */
 const { ApplicationV2 } = foundry.applications.api;
@@ -126,7 +127,8 @@ export class LogViewer extends ApplicationV2 {
     bar.append(modSel, kindSel, closed,
       button(loc("refresh"), async () => { this.entries = null; await this.render(); }),
       button(loc("export"), () => this.export()),
-      button(loc("exportText"), () => this.exportText()));
+      button(loc("exportText"), () => this.exportText()),
+      button(loc("digest"), () => this.digest()));
     root.append(bar);
 
     if (this.error) root.append(el("p", "ul-error", this.error));
@@ -180,6 +182,11 @@ export class LogViewer extends ApplicationV2 {
   async mark(e, status) {
     try { this.status = await setStatus(e.id, status); } catch (err) { ui.notifications.error(String(err?.message ?? err)); }
     this.render();
+  }
+
+  /** Whispers the session digest card to the GMs. */
+  async digest() {
+    try { await postDigest(); } catch (err) { ui.notifications?.error(String(err?.message ?? err)); }
   }
 
   export() {

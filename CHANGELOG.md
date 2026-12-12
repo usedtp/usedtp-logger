@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.13.0
+- New: session digest. When a GM opens the world after a break of 2 hours or more, one card is whispered to the GMs with the last session's errors, warnings and reports per module, the most common messages, and Mark fixed / Won't fix for each module. A **Session digest** button in usedtp Logs (and `UsedtpLogger.digest()`) posts one for the session so far. New world setting **Session digest card** (default on) turns the automatic card off.
+
 ## 1.12.1
 - Fixed: the self-test step "Viewer: 60 entries scroll, and both export buttons are there (B29)" failed with "Failed to fetch dynamically imported module .../scripts/selftest/reports-app.mjs". The step imported `./reports-app.mjs` from `scripts/selftest/`, where no such file is; it is `../reports-app.mjs`. The viewer itself was never affected. `npm run check` (syntax step) now fails any relative import in scripts/ that names no file, in every repo that uses it.
 - Test kit, to match Foundry v14 as the 1.12.0 live run found it: update hooks see a deleted key as `key: ForcedDeletion` (`foundry.data.operators.ForcedDeletion`, JSON `{"__$OPERATOR$__":"ForcedDeletion"}`), not `"-=key"`; an update that changes nothing fires `preUpdate` (then no update hook, returns undefined). New in the kit: the global `_del`, `foundry.data.operators.ForcedDeletion`, and `mergeObject`'s `applyOperators` option. `"-=key"` input still works.
