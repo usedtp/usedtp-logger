@@ -2,6 +2,7 @@
 
 ## 1.16.1
 - The self-test step about 2014-rules items now fails only when a player character carries one. Items in the Items directory and on other actors (mostly adventure loot) are listed in one logged warning instead.
+- Developer only: 5 tests that need npm are skipped where npm is missing, and one test works in a folder with spaces in its name.
 
 ## 1.16.0
 - The 2024 rules (2024 PHB, DMG and Monster Manual) are the rule set for every usedtp module. dnd5e ships its 2014 and 2024 content side by side, and a flight-plan self-test once took the 2014 Bulette. Three guards now stop that:
