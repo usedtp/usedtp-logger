@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { isItem2014, isPack2014, isPack2024, items2014, packs2024, nameMatches } from "../scripts/rules2024.mjs";
 import { find2014 } from "../ci/rules-2014.mjs";
 import { kit, failsWith } from "./helpers/selftest-env.mjs";
+import { kitSuite } from "../scripts/selftest/kit-suite.mjs";
+import { sandboxActors, setCore } from "../scripts/selftest/env.mjs";
 
 // Built at run time, so this file never names a 2014 compendium itself.
 const old = name => ["dnd5e", name].join(".");
@@ -152,4 +154,54 @@ test("items2014 lists 2014 items in the world and on actors, and leaves sandbox 
   const fresh = { name: "Torch", system: { source: { rules: "2024" } } };
   const actors = [{ id: "a1", name: "Test Fighter", items: [old, fresh] }, { id: "sb", name: "Test Kit Fighter", items: [old] }];
   assert.deepEqual(items2014([old, fresh], actors, new Set(["sb"])), ["Old Torch (world item)", "Old Torch (on Test Fighter)"]);
+});
+
+/** Runs only the kit suite's world step about 2014 items, against this world. */
+async function world2014Step(items, actors) {
+  const before = { items: game.items, actors: game.actors, system: game.system };
+  const warns = [];
+  setCore({ MODULE_ID: "usedtp-logger", get: () => ({ debug() {}, info() {}, warn: (msg, data) => warns.push({ msg, data }), error() {}, report() {} }) });
+  Object.assign(game, { items, actors, system: { id: "dnd5e" } });
+  let ran = 0, failure = "";
+  const t = {
+    step: async (name, fn) => {
+      if (!/^World: no item made for the 2014 rules/.test(name)) return;
+      ran++;
+      try { await fn(); } catch (err) { failure = err.message; }
+    },
+    ok: (cond, message) => { if (!cond) throw new Error(message); },
+    notRun: reason => { throw new Error(`not run: ${reason}`); },
+    feature: async () => {}, scene: async () => {}, actor: async () => ({ id: "kit" }), token: async () => ({})
+  };
+  try { await kitSuite(t); } finally { Object.assign(game, before); }
+  assert.equal(ran, 1, "the world step about 2014 items ran");
+  return { failure, warns };
+}
+
+test("world self-test: a 2014 item fails only on a player character; the rest is a logged warning", async () => {
+  const item = (name, rules = "2014") => ({ name, system: { source: { rules } } });
+  const actor = (id, name, type, hasPlayerOwner, items) => ({ id, name, type, hasPlayerOwner, items });
+  const others = [
+    actor("a2", "Cave Goblin", "npc", false, [item("Old Scimitar")]),
+    actor("a3", "Familiar", "npc", true, [item("Old Bite")]),
+    actor("a4", "Spare Sheet", "character", false, [item("Old Rope")]),
+    actor("a5", "Sandbox", "character", true, [item("Sandbox Torch")])
+  ];
+  sandboxActors.add("a5");
+  try {
+    const clean = await world2014Step([item("Loot Potion")], [actor("a1", "Hero", "character", true, [item("Longsword", "2024")]), ...others]);
+    assert.equal(clean.failure, "", "no player character has a 2014 item: the step passes");
+    assert.equal(clean.warns.length, 1, "one warning lists the rest");
+    assert.equal(clean.warns[0].data.count, 4);
+    assert.deepEqual(clean.warns[0].data.items,
+      ["Loot Potion (world item)", "Old Scimitar (on Cave Goblin)", "Old Bite (on Familiar)", "Old Rope (on Spare Sheet)"]);
+
+    const bad = await world2014Step([item("Loot Potion")], [actor("a1", "Hero", "character", true, [item("Old Bow")]), ...others]);
+    assert.match(bad.failure, /^1 item\(s\) .*Old Bow \(on Hero\)/);
+    assert.doesNotMatch(bad.failure, /Loot Potion|Old Scimitar|Sandbox Torch/);
+
+    const none = await world2014Step([], [actor("a1", "Hero", "character", true, [item("Longsword", "2024")])]);
+    assert.equal(none.failure, "");
+    assert.equal(none.warns.length, 0, "nothing made for 2014: no warning");
+  } finally { sandboxActors.delete("a5"); }
 });
