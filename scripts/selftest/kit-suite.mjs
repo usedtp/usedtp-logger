@@ -1,6 +1,6 @@
 import { crudDiff, crudProbe } from "./crud-probe.mjs";
 import { items2014 } from "../rules2024.mjs";
-import { sandboxActors } from "./env.mjs";
+import { MODULE_ID, getLogger, sandboxActors } from "./env.mjs";
 
 export async function kitSuite(t) {
   // The 2024 rules are the rule set (1.16.0). These two steps catch a world that would hand modules 2014 content.
@@ -10,9 +10,15 @@ export async function kitSuite(t) {
     t.equal(version, "modern", "dnd5e's Rules Version setting (Configure Settings, D&D Fifth Edition). Legacy makes dnd5e itself use the 2014 rules");
   });
 
-  await t.step("World: no item made for the 2014 rules, in the Items directory or on any actor", async () => {
+  await t.step("World: no item made for the 2014 rules on a player character (elsewhere: a logged warning)", async () => {
     if (game.system?.id !== "dnd5e") return t.notRun(`the game system is ${game.system?.id}, not dnd5e`);
-    const found = items2014(game.items, game.actors, sandboxActors);
+    // Player characters are what is played with. Loot in the Items directory and NPC gear only get a warning (B118).
+    const actors = Array.from(game.actors ?? []);
+    const isPlayerCharacter = a => a.type === "character" && a.hasPlayerOwner;
+    const found = items2014([], actors.filter(isPlayerCharacter), sandboxActors);
+    const rest = items2014(game.items, actors.filter(a => !isPlayerCharacter(a)), sandboxActors);
+    if (rest.length) getLogger(MODULE_ID).warn("items made for the 2014 rules outside player characters",
+      { count: rest.length, items: rest.slice(0, 200) });
     t.ok(!found.length, `${found.length} item(s) made for the 2014 rules (dnd5e source rules 2014), replace each with its 2024 version: `
       + `${found.slice(0, 15).join("; ")}${found.length > 15 ? `; and ${found.length - 15} more` : ""}`);
   });

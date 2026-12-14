@@ -9,6 +9,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { check, STEPS, LINT_PACKAGES } from "../ci/check.mjs";
 
+// CI has npm; a Mac with only Foundry's own runtime does not (B118).
+const NO_NPM = spawnSync("npm", ["--version"]).error ? "npm is not installed" : false;
+
 const CHECK = fileURLToPath(new URL("../ci/check.mjs", import.meta.url));
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -26,7 +29,7 @@ function repo({ script = "export const a = 1;\n", testCmd = "node -e \"\"", deps
 }
 const NO_LINT = STEPS.filter(s => s !== "lint");
 
-test("a clean repo passes every step but lint", () => {
+test("a clean repo passes every step but lint", { skip: NO_NPM }, () => {
   assert.deepEqual(check(repo(), NO_LINT).map(r => [r.step, r.ok]), NO_LINT.map(s => [s, true]));
 });
 
@@ -45,7 +48,7 @@ test("an import path in scripts/ that names no file fails the syntax step (logge
   assert.doesNotMatch(r.out, /here\.mjs/, "an import that resolves is not reported");
 });
 
-test("failing tests fail the tests step with their output", () => {
+test("failing tests fail the tests step with their output", { skip: NO_NPM }, () => {
   const [r] = check(repo({ testCmd: "node -e \"console.log('FAIL x'); process.exit(1)\"" }), ["tests"]);
   assert.equal(r.ok, false);
   assert.match(r.out, /FAIL x/);
