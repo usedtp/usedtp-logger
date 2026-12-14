@@ -1,9 +1,11 @@
 // The failures-only reporter: one run must say where each failure is.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import onlyFailures, { MAX_SHOWN } from "../test-support/only-failures.mjs";
 
-const here = new URL(import.meta.url).pathname;
+// Not URL.pathname: that keeps %20 for a space in the folder name.
+const here = fileURLToPath(import.meta.url);
 
 /** What node:test hands a reporter for a failed test whose body raised err. */
 const failed = (name, err, line = 1) => ({ type: "test:fail", data: { name, file: here, line, details: { type: "test", error: { code: "ERR_TEST_FAILURE", cause: err } } } });
