@@ -27,6 +27,6 @@ export { withTimeout, isSandbox } from "./selftest/env.mjs";
 export { recover } from "./selftest/recover.mjs";
 export { TestContext } from "./selftest/kit.mjs";
 export { traceSource, sweepRuns } from "./selftest/results.mjs";
-export { registerSettings, register, registeredSuites, installedVersion, runSuite, runPending, scheduleAutoRun } from "./selftest/runner.mjs";
+export { registerSettings, register, registeredSuites, installedVersion, runSuite, runRepeated, flakySteps, runPending, scheduleAutoRun } from "./selftest/runner.mjs";
 export { dryRunDeps, dryRun, dryRunSetup } from "./selftest/dry-run.mjs";
 export { kitSuite } from "./selftest/kit-suite.mjs";

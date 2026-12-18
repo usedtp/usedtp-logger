@@ -81,6 +81,8 @@ Each usedtp module can register live tests. When a module's version changes, the
 - A run turns off manual dice entry and sets the message mode to GM only in this browser. Each old value is noted in this browser's storage first. If the tab is closed or reloaded mid-run, the next load puts the values back and frees the lock (`UsedtpLogger.selfTest.recover()` runs on every load).
 - `UsedtpLogger.selfTest.isSandbox(doc)`: true for a scene or actor in the self-test folder, and for a token, item, effect, combat or card on or about one. Use it to leave sandbox scenes alone instead of checking the folder name.
 - Turn it off with the setting "Run self-tests after updates". Run all suites now from a macro: `UsedtpLogger.selfTest.run({ force: true })`.
+- Stability check: `UsedtpLogger.selfTest.run({ force: true, repeat: 3 })` runs each suite 3 times back to back (at most 5). A step whose result is not the same every time is flaky: the whisper lists it in bold as FLAKY with each run's result, and it counts as failed until it is fixed.
+- Run conditions (1.17.0): no run starts until Foundry has loaded and its page is in view; if that does not happen within 2 minutes the run is skipped and runs again on the next load. During a run the screen is kept on (the browser's wake lock), so the Mac does not sleep. A step that fails while the page was hidden is recorded as not run, with the reason, because a hidden page draws nothing.
 
 For module code:
 ```js
@@ -88,10 +90,25 @@ UsedtpLogger.selfTest.register("my-module", async t => {
   const scene = await t.scene();                      // hidden sandbox scene, viewed by this GM only
   const actor = await t.actor({ name: "Test", type: "npc" });
   const token = await t.token(actor, { x: 200, y: 200 });
-  await t.step("does the thing", async () => { t.ok(true, "what should be true"); });
+  await t.check("does the thing", {                   // the list form: every new step uses it (CI "livesteps")
+    place: [[token, 3, 2]],                           // put on 3,2 with no animation; other tokens go home
+    do: [async () => token.actor.update({ "system.attributes.hp.value": 5 })],
+    expect: [[() => token.actor.system.attributes.hp.value === 5, "the token at 5 HP"]]
+  });
 });
 ```
-Helpers: `step`, `ok`, `equal`, `skip`, `until` (`waitFor` is deprecated: it calls `until`), `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
+
+### Live steps: the list form (1.17.0)
+`t.check(name, { place, home, turn, target, do, expect, never })` runs in this order, so a step cannot depend on an earlier one or on a fixed wait:
+1. `place`: `[[token, col, row, elevation?], ...]` each put on its square with no animation, then waited for. With `home` (on by default), every other token made with `t.token()` goes back to the square it was made on.
+2. `turn`: `[combat, token]` makes it that token's turn and waits until the combat shows it.
+3. `target`: a token, a list of tokens, or `null` for none.
+4. `do`: `[async results => ..., ...]` run one after another, each awaited, then the canvas is left to finish animating.
+5. `expect`: `[[results => condition, "what should be true", { timeout }?], ...]` each waited for, never a fixed time.
+6. `never`: `[[results => condition, "what must not happen", ms?], ...]` checked the whole time for ms (1.5 s by default).
+
+CI step "livesteps" (`ci/live-steps.mjs`) holds this in place for scripts/selftest*.mjs, scripts/scenarios*.mjs and *-suite.mjs: no `setTimeout`, `pause()` or `sleep()`, and the number of steps written the old way (`t.step` or a helper around it) may only go down from `live-steps-baseline.json`. Start a new step from the closest one that passes: `node node_modules/usedtp-logger/ci/live-steps.mjs --like "<words of the new step>"`. After moving old steps to `t.check`, lower the baseline with `--write`.
+Helpers: `check`, `step` (old form), `ok`, `equal`, `skip`, `until` (`waitFor` is deprecated: it calls `until`), `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
 
 Shared test kit (1.2.0). Use these instead of writing your own copy in each test file:
 | Helper | What it does |
@@ -105,7 +122,11 @@ Shared test kit (1.2.0). Use these instead of writing your own copy in each test
 | `useActivity(actor, itemName, which)` | Uses an activity found by item name and activity id, name or type, without dialogs. |
 | `press(selector, { root, label })` | Clicks the first visible, enabled match. Never clicks a hidden button. |
 | `cardButton(message, action)` | Opens the chat tab and presses a card's button. |
-| `pause(ms)` | Waits. |
+| `place(token, col, row, elevation?)` | Puts a token on a square with no animation and waits until it is stored and shown there (1.17.0). |
+| `turn(combat, token)` | Makes it that token's turn and waits until the combat shows it (1.17.0). |
+| `idle()` | Waits until no canvas animation runs, then two drawn frames. Use it where a fixed pause was used (1.17.0). |
+| `never(fn, message, { ms })` | Fails the moment `fn` is true within ms. The only check that takes a time (1.17.0). |
+| `pause(ms)` | Deprecated: a fixed wait, refused in live step files by CI. |
 
 usedtp Logger runs its own suite on these helpers after each update.
 

@@ -2,6 +2,11 @@ import { AssertionError, DICE_ENTRY_OVERRIDES, FLAG_SCOPE, FOLDER, NotRunError, 
 import { saveParts } from "./results.mjs";
 import { forget, remember } from "./recover.mjs";
 import { isItem2014, isPack2014, nameMatches, packs2024 } from "../rules2024.mjs";
+import { VISIBLE_TIMEOUT_MS, frame, pageVisible, runningAnimations, waitVisible } from "./gate.mjs";
+
+/** How long t.never checks that something does not happen, when the step gives no time. */
+export const NEVER_MS = 1500;
+const HIDDEN = "the Foundry page was hidden during this step (a hidden page draws nothing): keep the Foundry tab in front";
 
 /** Everything a suite gets: steps, checks, and a sandbox it does not have to clean up. */
 export class TestContext {
@@ -35,6 +40,12 @@ export class TestContext {
     this.waiting = [];
     /** The feature the current step runs in, null for setup. */
     this.inFeature = null;
+    /** Where each token was made (t.token): t.check puts every token it does not place back there (1.17.0). */
+    this.homes = new Map();
+    /** Counts the times the page went out of view; the runner gives each run its own (gate.mjs). */
+    this.hidden = { count: 0, stop() {} };
+    /** How long a step waits for a hidden page to come back before it is recorded as not run. */
+    this.visibleTimeout = VISIBLE_TIMEOUT_MS;
   }
 
   /** One feature of a suite. Steps outside any feature are setup and always run. A feature not in `only` is skipped whole. */
@@ -150,14 +161,67 @@ export class TestContext {
     if (!this.wanted(name)) return;
     this.current = name;
     const feature = this.inFeature;
+    // A hidden page draws no frames: a step started or failed while hidden proves nothing (1.17.0).
+    if (!(await waitVisible({ timeout: this.visibleTimeout }))) {
+      this.steps.push({ name, feature, pass: null, notRun: HIDDEN, ms: 0 });
+      return;
+    }
+    const hiddenBefore = this.hidden.count;
     const start = Date.now();
     try {
       await withTimeout(Promise.resolve().then(fn), STEP_TIMEOUT_MS, "step timed out");
       this.steps.push({ name, feature, pass: true, ms: Date.now() - start });
     } catch (err) {
       if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
-      else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
+      else if (this.hidden.count !== hiddenBefore || !pageVisible()) {
+        this.steps.push({ name, feature, pass: null, notRun: `${HIDDEN}; it failed with: ${err?.message ?? err}`, ms: Date.now() - start });
+      } else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
     }
+  }
+
+  /**
+   * A live step written as a short list: the form every new step uses (CI step "livesteps" counts t.step calls and
+   * refuses new ones). It runs in this order, so no step depends on an earlier one or on a fixed wait:
+   *   place:  [[token, col, row, elevation?], ...]  put on that square with no animation, and waited for
+   *   home:   true (default): every other token made with t.token() goes back to the square it was made on
+   *   turn:   [combat, token]  make it that token's turn and wait until the combat shows it
+   *   target: a token, a list of tokens, or null (no target)
+   *   do:     [async results => ..., ...]  run one after another, each awaited, the canvas left to finish animating after each
+   *   expect: [[results => condition, "what should be true", { timeout }?], ...]  each waited for, never a fixed time
+   *   never:  [[results => condition, "what must not happen", ms?], ...]  checked the whole time (t.never) after expect
+   * `results` is the list of what each `do` action returned. Copy the closest step that already passes
+   * (node node_modules/usedtp-logger/ci/live-steps.mjs --like "<words>" lists them).
+   */
+  async check(name, { place = [], home = true, turn = null, target, do: actions = [], expect = [], never = [] } = {}) {
+    const parts = { place, do: actions, expect, never };
+    for (const [key, v] of Object.entries(parts)) {
+      if (!Array.isArray(v)) throw new AssertionError(`t.check "${name}": ${key} must be a list`);
+    }
+    return this.step(name, async () => {
+      const placed = new Set();
+      for (const [token, col, row, elevation] of place) {
+        await this.place(token, col, row, elevation);
+        placed.add(token.id);
+      }
+      if (home) {
+        for (const [id, h] of this.homes) {
+          if (placed.has(id) || !h.doc.parent?.tokens?.has?.(id)) continue;
+          const s = h.doc._source;
+          if (s.x === h.x && s.y === h.y && (s.elevation ?? 0) === h.elevation) continue;
+          const g = this.gridSize(h.doc);
+          await this.place(h.doc, h.x / g, h.y / g, h.elevation);
+        }
+      }
+      if (turn) await this.turn(...turn);
+      if (target !== undefined) this.targetAll([].concat(target ?? []));
+      const results = [];
+      for (const act of actions) {
+        results.push(await act(results));
+        await this.idle();
+      }
+      for (const [fn, message, options] of expect) await this.until(() => fn(results), message, options);
+      for (const [fn, message, ms] of never) await this.never(() => fn(results), message, { ms });
+    });
   }
 
   /* sandbox */
@@ -237,7 +301,66 @@ export class TestContext {
     const data = (await actor.getTokenDocument({ x, y })).toObject();
     const [doc] = await scene.createEmbeddedDocuments("Token", [data]);
     await this.until(() => doc.object, `token for ${actor.name}`, { timeout: 5000 });
+    this.homes.set(doc.id, { doc, x: doc._source.x, y: doc._source.y, elevation: doc._source.elevation ?? 0 });
     return doc;
+  }
+
+  /**
+   * Put a token on a square (grid squares, optional elevation) with no animation, then wait until it is stored there
+   * and shown there. Steps use this instead of relying on where an earlier step left the token.
+   */
+  async place(tokenDoc, col, row, elevation) {
+    const g = this.gridSize(tokenDoc);
+    const s = tokenDoc._source;
+    const up = elevation === undefined ? {} : { elevation };
+    if (s.x !== col * g || s.y !== row * g || (elevation !== undefined && (s.elevation ?? 0) !== elevation)) {
+      await tokenDoc.update({ x: col * g, y: row * g, ...up }, { animate: false });
+    }
+    return this.settle(tokenDoc, { at: { col, row, ...up }, quiet: 50 });
+  }
+
+  /** Make it this token's turn in the combat and wait until the combat shows it. */
+  async turn(combat, tokenDoc) {
+    const index = combat.turns.findIndex(c => c.tokenId === tokenDoc.id);
+    if (index < 0) throw new AssertionError(`${tokenDoc.name} is not in the combat`);
+    if (combat.turn !== index) await combat.update({ turn: index });
+    await this.until(() => combat.combatant?.tokenId === tokenDoc.id, () => `the turn of ${tokenDoc.name} (now: ${combat.combatant?.name ?? "nobody"})`);
+    await this.idle();
+    return combat.combatant;
+  }
+
+  /** Target exactly these tokens (none for an empty list). */
+  targetAll(tokenDocs) {
+    for (const t of [...game.user.targets]) t.setTarget(false, { releaseOthers: false });
+    tokenDocs.forEach((d, i) => d.object.setTarget(true, { releaseOthers: i === 0 }));
+  }
+
+  /**
+   * Wait for the canvas to be still: no token move or other canvas animation running, then two drawn frames. Use it
+   * after an action, where a fixed pause was used before. It waits for a state, so a slow browser only takes longer.
+   */
+  async idle({ timeout = 10000 } = {}) {
+    await this.until(() => runningAnimations() === 0, () => `the canvas to stop animating (${runningAnimations()} running)`, { timeout, interval: 50 });
+    await frame();
+    await frame();
+  }
+
+  /**
+   * Check that something does NOT happen: fn is read every interval for ms and the step fails the moment it is
+   * true. The one check that takes a time, because "it never happened" has no state to wait for. Pair it with an
+   * "it did happen" check on the same field in another step.
+   */
+  async never(fn, message = "condition", { ms = NEVER_MS, interval = 100 } = {}) {
+    const end = Date.now() + (ms ?? NEVER_MS);
+    for (;;) {
+      if (await fn()) {
+        let text;
+        try { text = typeof message === "function" ? message() : message; } catch (err) { text = "condition"; }
+        throw new AssertionError(`happened but must not: ${text}`);
+      }
+      if (Date.now() >= end) return true;
+      await wait(interval);
+    }
   }
 
   /** Start a combat on the sandbox scene. Combatants act in the order given. */
@@ -271,6 +394,7 @@ export class TestContext {
 
   /* ---- Shared test kit (1.2.0). Helpers modules used to copy between their test files, with the known traps built in. ---- */
 
+  /** Deprecated: a fixed wait. Live step files may not call it (CI step "livesteps"); use t.idle(), t.until() or t.never(). */
   pause(ms = 150) { return wait(ms); }
 
   /**

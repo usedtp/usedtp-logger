@@ -1,0 +1,4 @@
+{
+  "steps": 15,
+  "note": "Old-style live steps (t.step or a helper around it) allowed. It may only go down: new steps use t.check."
+}

@@ -3,6 +3,7 @@ import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, getLogger, isSan
 import { forget, forgetLock, remember, rememberLock } from "./recover.mjs";
 import { TestContext, overrideDiceEntry } from "./kit.mjs";
 import { loadParts, saveResult, sweepRuns, watchRedWarnings } from "./results.mjs";
+import { holdAwake, waitForStart, watchHidden } from "./gate.mjs";
 
 
 export function registerSettings() {
@@ -68,13 +69,22 @@ export function requireGM() {
   if (!game.user?.isGM) throw new Error("only a GM can run self-tests");
 }
 
-export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false } = {}) {
+export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false, startTimeout } = {}) {
   requireGM();
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
   const log = getLogger(moduleId);
   const loadedVersion = game.modules?.get(moduleId)?.version ?? "?";
   const version = await installedVersion(moduleId);
+  // No run starts while Foundry is loading or its page is hidden (1.17.0): such a run fails for reasons that are not
+  // the module's. It is reported as skipped, so it runs again on the next load.
+  const notReady = await waitForStart(startTimeout === undefined ? {} : { timeout: startTimeout });
+  if (notReady) {
+    const summary = { moduleId, title: entry.title, version, loadedVersion, kind: tag ? "dry-run" : "installed", tag: tag ?? null, at: new Date().toISOString(),
+      stepCount: 0, passed: 0, failed: 0, notRun: 0, notRunSteps: [], skipped: `not started: ${notReady}`, steps: [], redWarnings: [] };
+    await log.warn("self-test not started", { moduleId, version, reason: notReady });
+    return summary;
+  }
   const wanted = checkOnly(only);
   const asked = checkSteps(steps, wanted, upTo);
   const t = new TestContext(moduleId, { layout: !!layout });
@@ -100,6 +110,8 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
   sweepSandboxCards();
   runState.activeSuites++;
   const watch = watchRedWarnings(() => t.current ?? null);
+  t.hidden = watchHidden();
+  const awake = holdAwake();
   const restoreDice = await overrideDiceEntry();
   // Noted before the change, so a tab closed mid-run gets the GM's own mode back on the next load (UL-10).
   const modeNoted = modeKey ? remember("core", modeKey, rollMode) : false;
@@ -128,6 +140,8 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
     await restoreDice();
     if (modeKey) { try { await game.settings.set("core", modeKey, rollMode); if (modeNoted) forget("core", modeKey); } catch (err) { /* recover() puts it back on the next load */ } }
     watch.stop();
+    t.hidden.stop();
+    await awake.release();
   }
   const failed = t.steps.filter(s => s.pass === false);
   const notRunSteps = [...notRunOf(t.steps), ...t.resumedNotRun];
@@ -135,7 +149,8 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
     moduleId, title: entry.title, version, loadedVersion, kind, tag: tag ?? null, at: new Date().toISOString(),
     only: wanted, features: t.features, resumed: t.resumed, stepsNotFound, stepCount: t.steps.length, passed: passedCount(t.steps), failed: failed.length,
     notRun: notRunSteps.length, notRunSteps, skipped: t.skipped,
-    steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds
+    steps: t.steps.map(({ stack, ...s }) => s), redWarnings: watch.reds,
+    awake: awake.supported ? "screen kept on" : "screen not kept on: this browser has no wake lock", hiddenTimes: t.hidden.count
   };
   try { await saveResult(summary); } catch (err) { await log.error("self-test result not saved", err, { moduleId, version, tag }); }
   for (const s of failed) await log.error(`self-test failed: ${s.name}`, new Error(s.error), { version, step: s.name });
@@ -143,8 +158,52 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
   return summary;
 }
 
-/** Run every suite whose module version has not been tested yet (or all, with force). */
-export async function runPending({ force = false } = {}) {
+/**
+ * Run a suite `repeat` times back to back (1.17.0). A step whose result differs between the runs is flaky: it is
+ * listed in `flaky` and counted as failed, so it is fixed before release. Returns the last run's summary with
+ * `repeat`, `runs` (counts of each run) and `flaky`.
+ */
+export async function runRepeated(moduleId, { repeat = 1, ...options } = {}) {
+  const times = Math.max(1, Math.min(5, Math.floor(Number(repeat) || 1)));
+  const runs = [];
+  for (let i = 0; i < times; i++) {
+    const r = await runSuite(moduleId, options);
+    runs.push(r);
+    if (r.skipped) break;
+  }
+  const last = runs[runs.length - 1];
+  if (times === 1 || last.skipped) return last;
+  const flaky = flakySteps(runs);
+  const extra = flaky.filter(f => last.steps.find(s => stepId(s) === f.id)?.pass !== false).length;
+  const summary = { ...last, repeat: times, runs: runs.map(r => ({ passed: r.passed, failed: r.failed, notRun: r.notRun ?? 0 })), flaky, failed: last.failed + extra };
+  try { await saveResult(summary); } catch (err) { await getLogger(moduleId).error("self-test result not saved", err, { moduleId }); }
+  for (const f of flaky) await getLogger(moduleId).error(`self-test flaky: ${f.name}`, new Error(f.note), { version: last.version, step: f.name, results: f.results });
+  return summary;
+}
+
+const stepId = s => `${s.feature ?? ""}\u0000${s.name}`;
+const outcome = s => (!s ? "missing" : s.pass === true ? "pass" : s.pass === false ? "fail" : "not run");
+
+/** Steps whose outcome is not the same in every run, with each run's outcome and the first error. */
+export function flakySteps(runs) {
+  const ids = [];
+  for (const r of runs) for (const s of r.steps) if (!ids.includes(stepId(s))) ids.push(stepId(s));
+  const out = [];
+  for (const id of ids) {
+    const found = runs.map(r => r.steps.find(s => stepId(s) === id));
+    const results = found.map(outcome);
+    if (new Set(results).size === 1) continue;
+    const first = found.find(Boolean);
+    const error = found.find(s => s?.pass === false)?.error ?? null;
+    const passes = results.filter(x => x === "pass").length;
+    out.push({ id, name: first.name, feature: first.feature ?? null, results,
+      note: `passed ${passes} of ${runs.length} runs (${results.join(", ")})${error ? `; failure: ${error}` : ""}` });
+  }
+  return out;
+}
+
+/** Run every suite whose module version has not been tested yet (or all, with force). `repeat` runs each suite that many times. */
+export async function runPending({ force = false, repeat = 1 } = {}) {
   // During a dry run the branch suite is registered under the module id: never store its result as the installed one.
   if (runState.running || runState.dryRunning || !game.user?.isGM) return [];
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
@@ -152,6 +211,13 @@ export async function runPending({ force = false } = {}) {
   const versions = await Promise.all(ids.map(id => installedVersion(id)));
   const pending = ids.filter((id, i) => force || state[id]?.version !== versions[i]);
   if (!pending.length) return [];
+  // Checked once for the batch, so a hidden page does not make every suite wait in turn (1.17.0).
+  const notReady = await waitForStart();
+  if (notReady) {
+    ui.notifications?.warn(game.i18n.format("USEDTPLOG.selfTest.notStarted", { reason: notReady }));
+    getLogger(MODULE_ID).warn("self-test run not started", { pending, reason: notReady });
+    return [];
+  }
   // Set before the claim, so a second call in this browser cannot release the lock under a run in progress.
   runState.running = true;
   const results = [];
@@ -162,7 +228,7 @@ export async function runPending({ force = false } = {}) {
     }
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.running", { count: pending.length }));
     for (const id of pending) {
-      const r = await runSuite(id);
+      const r = await runRepeated(id, { repeat });
       results.push(r);
       // A skipped suite is not marked as tested, so it runs again on the next load.
       if (!r.skipped) {
@@ -225,9 +291,12 @@ export function unregistered() {
 export async function whisperSummary(results, { tested = [], missing = [] } = {}) {
   const ran = results.map(r => {
     const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
-    const fails = r.steps.filter(s => s.pass === false).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
-    const rows = fails + notRunList(r);
-    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
+    const flakyIds = new Set((r.flaky ?? []).map(f => f.id));
+    const fails = r.steps.filter(s => s.pass === false && !flakyIds.has(stepId(s))).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
+    const flaky = (r.flaky ?? []).map(f => `<li><b>FLAKY</b> ${esc(f.name)}: ${esc(f.note)}</li>`).join("");
+    const rows = fails + flaky + notRunList(r);
+    const runs = r.repeat ? ` (run ${r.repeat} times: ${r.runs.map(x => `${x.passed}/${x.failed}`).join(", ")} passed/failed)` : "";
+    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${runs}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
   }).join("");
   const title = id => suites.get(id)?.title ?? game.modules?.get(id)?.title ?? id;
   const already = tested.map(r => `<li>${esc(title(r.moduleId))} ${esc(r.version ?? "?")}: already tested at this version (${

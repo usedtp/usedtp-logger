@@ -1,5 +1,6 @@
 // Runs what CI runs (.github/workflows/check.yml), in a usedtp module repo, and prints only problems.
-//   npm run check                      all steps: syntax, lint, rules2024, tests, module, coverage
+//   npm run check                      all steps: syntax, lint, rules2024, livesteps, tests, module, coverage
+//                                      (livesteps: live self-test steps use the kit, no fixed waits; see ci/live-steps.mjs)
 //                                      (rules2024: nothing can pick up dnd5e 2014 content; see ci/rules-2014.mjs)
 //                                      (coverage only in a repo with coverage-baseline.json; see ci/coverage.mjs)
 //   node ci/check.mjs --only lint      one step (CI calls each step this way, so local and CI never differ)
@@ -13,10 +14,11 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { BASELINE, coverage as coverageCheck } from "./coverage.mjs";
 import { find2014 } from "./rules-2014.mjs";
+import { liveSteps as liveStepsCheck } from "./live-steps.mjs";
 
 /** Lint tool versions. CI and local runs both install exactly these. */
 export const LINT_PACKAGES = ["eslint@9.39.1", "@eslint/js@9.39.1", "globals@17.15.0"];
-export const STEPS = ["syntax", "lint", "rules2024", "tests", "module", "coverage"];
+export const STEPS = ["syntax", "lint", "rules2024", "livesteps", "tests", "module", "coverage"];
 const CI_DIR = fileURLToPath(new URL(".", import.meta.url));
 const SOURCE_DIRS = ["scripts", "tests", "test-support", "ci"];
 const LINT_DIRS = ["scripts", "tests"];
@@ -121,7 +123,13 @@ function rules2024(dir) {
   return { ok: !bad.length, out: bad.join("\n") };
 }
 
-const RUN = { syntax, lint, rules2024, tests, module, coverage };
+/** Live self-test steps: no fixed waits, and no more free-code steps than live-steps-baseline.json allows (ci/live-steps.mjs). */
+function livesteps(dir) {
+  const r = liveStepsCheck(dir);
+  return { ok: r.ok, out: r.problems.join("\n") };
+}
+
+const RUN = { syntax, lint, rules2024, livesteps, tests, module, coverage };
 
 /** Runs the steps and returns [{ step, ok, out }]. */
 export function check(dir, steps = STEPS) {
