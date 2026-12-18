@@ -35,6 +35,7 @@ const api = {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),
     runSuite: selfTest.runSuite,
+    runRepeated: selfTest.runRepeated,
     dryRun: selfTest.dryRun,
     suites: selfTest.registeredSuites,
     isSandbox: selfTest.isSandbox,

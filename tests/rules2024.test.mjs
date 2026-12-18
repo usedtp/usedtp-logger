@@ -171,7 +171,7 @@ async function world2014Step(items, actors) {
     },
     ok: (cond, message) => { if (!cond) throw new Error(message); },
     notRun: reason => { throw new Error(`not run: ${reason}`); },
-    feature: async () => {}, scene: async () => {}, actor: async () => ({ id: "kit" }), token: async () => ({})
+    feature: async () => {}, check: async () => {}, scene: async () => {}, actor: async () => ({ id: "kit" }), token: async () => ({})
   };
   try { await kitSuite(t); } finally { Object.assign(game, before); }
   assert.equal(ran, 1, "the world step about 2014 items ran");

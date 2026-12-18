@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.17.0
+- Live self-tests are steadier by construction. Most retests of a build were caused by faults in the test steps, not the modules, and the same faults kept coming back because each step was written from scratch. The fixes now live in the test kit:
+  - No run starts while Foundry is still loading or its page is hidden. After 2 minutes the run is skipped and runs again on the next load.
+  - The screen is kept on during a run (the browser's wake lock), so the Mac does not sleep mid-run.
+  - A step that fails while the Foundry page was hidden is recorded as not run, with the reason, instead of as a failure.
+  - New step form `t.check`: place tokens, take a turn, target, run actions in order, then wait for the expected results. Every token it does not place goes back to its starting square, so no step depends on where an earlier one left it.
+  - New helpers: `t.place`, `t.turn`, `t.idle` (wait for the canvas to stop animating, in place of fixed pauses) and `t.never` (check that something does not happen).
+- Stability check: `UsedtpLogger.selfTest.run({ force: true, repeat: 3 })` runs each suite 3 times. A step whose result changes is named as FLAKY in the whisper and counts as failed.
+- CI: new "Live steps use the test kit" step in every module's check. It fails on a fixed wait in a live step file, and on more old-style steps than the repo's live-steps-baseline.json allows, so new steps use `t.check`.
+- usedtp Logger's own suite has two new steps that check `t.check`, `t.place` and `t.never` in Foundry.
+
 ## 1.16.1
 - The self-test step about 2014-rules items now fails only when a player character carries one. Items in the Items directory and on other actors (mostly adventure loot) are listed in one logged warning instead.
 - Developer only: 5 tests that need npm are skipped where npm is missing, and one test works in a folder with spaces in its name.

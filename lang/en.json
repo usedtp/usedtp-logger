@@ -81,7 +81,8 @@
       "allPassed": "usedtp self-test: all tests passed.",
       "someFailed": "usedtp self-test: some tests failed. See the whisper and usedtp Logs.",
       "dryRunBusy": "A self-test or dry run is already running in this browser. Wait for its result in chat.",
-      "dryRunStarted": "{title} dry run ({tag}) started. Wait for the result in chat."
+      "dryRunStarted": "{title} dry run ({tag}) started. Wait for the result in chat.",
+      "notStarted": "usedtp self-test not started: {reason}. It runs again the next time the world loads."
     },
     "digest": {
       "title": "usedtp: session digest",

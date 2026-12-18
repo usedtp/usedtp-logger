@@ -41,6 +41,26 @@ export async function kitSuite(t) {
     t.equal(tok.x, 600, `shown x after settle (animation done); ${t.where(tok)}`);
   });
 
+  // 1.17.0: the list form. The settle step above left the token at 6,3, so this also proves a step sends it home.
+  const before = { log: [] };
+  await t.check("Kit: t.check sends a token home, runs actions in order and waits for the result", {
+    do: [
+      async () => { before.log.push(`start ${tok._source.x / 100},${tok._source.y / 100}`); return tok.update({ x: 400 }); },
+      async () => { before.log.push(`after move ${tok.x / 100}`); }
+    ],
+    expect: [
+      [() => before.log[0] === "start 2,3", () => `the token was home (2,3) when the step began; log: ${before.log.join(" | ")}`],
+      [() => before.log[1] === "after move 4", () => `the second action ran after the move had finished drawing; log: ${before.log.join(" | ")}`],
+      [() => tok._source.x === 400 && tok.x === 400, () => `token stored and shown at 4,3; ${t.where(tok)}, shown x ${tok.x}`]
+    ]
+  });
+
+  await t.check("Kit: t.check places a token with no animation and t.never sees nothing change", {
+    place: [[tok, 1, 1]],
+    expect: [[() => tok._source.x === 100 && tok._source.y === 100 && tok.x === 100 && tok.y === 100, () => `token at 1,1 stored and shown; ${t.where(tok)}, shown ${tok.x},${tok.y}`]],
+    never: [[() => tok._source.x !== 100, () => `the token moved off 1,1: ${t.where(tok)}`, 500]]
+  });
+
   await t.step("Kit: wallAt makes a wall at grid squares on the sandbox scene", async () => {
     const wall = await t.wallAt(4, 2, 4, 5, { sight: 0, light: 0 });
     t.ok(t.sceneDoc.walls.has(wall.id), `wall ${wall?.id} on the sandbox scene`);
