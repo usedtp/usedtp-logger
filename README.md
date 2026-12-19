@@ -126,6 +126,7 @@ Shared test kit (1.2.0). Use these instead of writing your own copy in each test
 | `turn(combat, token)` | Makes it that token's turn and waits until the combat shows it (1.17.0). |
 | `idle()` | Waits until no canvas animation runs, then two drawn frames. Use it where a fixed pause was used (1.17.0). |
 | `never(fn, message, { ms })` | Fails the moment `fn` is true within ms. The only check that takes a time (1.17.0). |
+| `reset(fn)`, `beforeEach(fn)` | A step's clean-up (or one run before every step). The first failed clean-up is the one fault; later steps are blocked until one works (1.17.2). |
 | `pause(ms)` | Deprecated: a fixed wait, refused in live step files by CI. |
 
 usedtp Logger runs its own suite on these helpers after each update.
