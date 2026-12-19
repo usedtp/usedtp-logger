@@ -1,5 +1,6 @@
 import { crudDiff, crudProbe } from "./crud-probe.mjs";
 import { items2014 } from "../rules2024.mjs";
+import { planSwap } from "../swap2014.mjs";
 import { MODULE_ID, getLogger, sandboxActors } from "./env.mjs";
 
 export async function kitSuite(t) {
@@ -19,8 +20,21 @@ export async function kitSuite(t) {
     const rest = items2014(game.items, actors.filter(a => !isPlayerCharacter(a)), sandboxActors);
     if (rest.length) getLogger(MODULE_ID).warn("items made for the 2014 rules outside player characters",
       { count: rest.length, items: rest.slice(0, 200) });
+    // What UsedtpLogger.swap2014() would do, worked out on this world's real compendiums and changing nothing (1.17.5),
+    // so the whisper shows the swap works before the GM runs it.
+    let swap = "";
+    if (found.length) {
+      try {
+        const plan = await planSwap(actors, game.packs, sandboxActors);
+        const each = list => list.slice(0, 15).map(x => `${x.item.name}${x.pack ? ` from ${x.pack.collection}` : ""}`).join("; ") || "none";
+        swap = `. UsedtpLogger.swap2014() would replace: ${each(plan.swaps)}; leave alone (no single 2024 version): ${each(plan.none)}`
+          + (plan.unread.length ? `; compendiums not read: ${plan.unread.join("; ")}` : "");
+      } catch (err) {
+        swap = `. UsedtpLogger.swap2014() could not plan: ${err?.message ?? err}`;
+      }
+    }
     t.ok(!found.length, `${found.length} item(s) made for the 2014 rules (dnd5e source rules 2014), replace each with its 2024 version: `
-      + `${found.slice(0, 15).join("; ")}${found.length > 15 ? `; and ${found.length - 15} more` : ""}`);
+      + `${found.slice(0, 15).join("; ")}${found.length > 15 ? `; and ${found.length - 15} more` : ""}${swap}`);
   });
 
   await t.scene();

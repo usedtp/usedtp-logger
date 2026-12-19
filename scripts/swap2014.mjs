@@ -45,10 +45,16 @@ export function keepFields(oldSource, newData) {
  */
 export async function planSwap(actors, packs, skip = new Set()) {
   const sources = Array.from(packs ?? []).filter(p => isPack2024(p) && !isPack2014(p) && (p.documentName ?? p.metadata?.type) === "Item");
-  const indexes = [];
+  const indexes = [], unread = [];
   for (const pack of sources) {
-    const index = await pack.getIndex({ fields: ["type", "system.source.rules"] });
-    indexes.push({ pack, entries: Array.from(index ?? []) });
+    // The index Foundry already holds, never one with extra fields: asking for "system.source.rules" threw
+    // "Cannot use 'in' operator to search for 'rules' in 1" in Mick's world (2026-12-19), before anything changed.
+    try {
+      const index = pack.index?.size ? pack.index : await pack.getIndex();
+      indexes.push({ pack, entries: Array.from(index?.values?.() ?? index ?? []) });
+    } catch (err) {
+      unread.push(`${pack.collection}: ${err?.message ?? err}`);
+    }
   }
   const swaps = [], none = [];
   for (const actor of Array.from(actors ?? [])) {
@@ -56,13 +62,19 @@ export async function planSwap(actors, packs, skip = new Set()) {
     for (const item of Array.from(actor.items ?? [])) {
       if (!isItem2014(item)) continue;
       const found = indexes.flatMap(({ pack, entries }) => entries
-        .filter(e => norm(e.name) === norm(item.name) && e.type === item.type && String(read(e, "system.source.rules") ?? "") !== "2014")
+        .filter(e => norm(e?.name) === norm(item.name) && e?.type === item.type && rulesOf(e) !== "2014")
         .map(entry => ({ pack, entry })));
       if (found.length === 1) swaps.push({ actor, item, ...found[0] });
       else none.push({ actor, item, why: found.length ? `${found.length} 2024 versions found (${found.map(f => f.pack.collection).join(", ")}), left alone` : "no 2024 version in dnd5e's 2024 compendiums, left alone" });
     }
   }
-  return { swaps, none };
+  return { swaps, none, unread };
+}
+
+/** An entry's or item's dnd5e source rules, "" when its source is missing or not an object (real data has both). */
+export function rulesOf(doc) {
+  const source = doc?.system?.source ?? doc?._source?.system?.source;
+  return source && typeof source === "object" ? String(source.rules ?? "") : "";
 }
 
 const gms = () => game.users.filter(u => u.isGM).map(u => u.id);
@@ -70,12 +82,13 @@ const whisper = content => ChatMessage.implementation.create({ content, whisper:
 const line = s => `${esc(s.item.name)} (${esc(s.item.type)}) on ${esc(s.actor.name)}`;
 
 /** The list the GM sees before confirming. */
-export function planText({ swaps, none }) {
+export function planText({ swaps, none, unread = [] }) {
   const will = swaps.map(s => `<li>${line(s)}: replaced by its 2024 version from ${esc(s.pack.collection)}</li>`).join("");
   const wont = none.map(n => `<li>${line(n)}: ${esc(n.why)}</li>`).join("");
   return `<b>usedtp 2014 swap: plan</b>`
     + (swaps.length ? `<p>Will replace (prepared, equipped, attuned and quantity kept; the old item is copied to the Items folder "${BACKUP_FOLDER}"):</p><ul>${will}</ul>` : "<p>Nothing to replace.</p>")
-    + (none.length ? `<p>Left alone:</p><ul>${wont}</ul>` : "");
+    + (none.length ? `<p>Left alone:</p><ul>${wont}</ul>` : "")
+    + (unread.length ? `<p>Compendiums not read:</p><ul>${unread.map(u => `<li>${esc(u)}</li>`).join("")}</ul>` : "");
 }
 
 async function backupFolder() {
@@ -114,6 +127,8 @@ export async function swap2014({ confirm = ask } = {}) {
       // The copy first, then the new item, and the old one only once the new one is there.
       await Item.create(backup);
       const doc = await s.pack.getDocument(s.entry._id);
+      if (!doc) throw new Error("the 2024 item was not found in its compendium");
+      if (rulesOf(doc) === "2014") throw new Error("the compendium item is marked as made for the 2014 rules");
       // fromCompendium drops the compendium id and records where the item came from, as a drag from the compendium does.
       const data = keepFields(old, game.items?.fromCompendium ? game.items.fromCompendium(doc) : doc.toObject());
       delete data._id;

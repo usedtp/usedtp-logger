@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.5
+- Fix: `UsedtpLogger.swap2014()` stopped with "Cannot use 'in' operator to search for 'rules' in 1" in a real world, before it listed or changed anything. It asked Foundry for each 2024 compendium's index with an extra field; it now uses the index Foundry already holds and reads each item's source rules only where they are an object. A compendium that cannot be read is listed in the plan instead of stopping the swap.
+- The world check "no item made for the 2014 rules on a player character" now also says what `UsedtpLogger.swap2014()` would do, worked out on the world's real compendiums without changing anything, so the self-test whisper shows the swap works before the GM runs it.
+
 ## 1.17.4
 - Fix: a step running when the Foundry page went out of view timed out and was recorded as not run, instead of waiting (seen live on 2026-12-19: 5 Flight Plan steps). Since 1.17.1 the run paused only between steps; a step already running kept a 30-second limit on the wall clock while the browser slowed the hidden page's timers. Now a step's limit counts only time with the page in view, and a step cut short by a hidden page runs once more when the page is back, after the suite's reset. Only if it is cut short again is it recorded as not run.
 
