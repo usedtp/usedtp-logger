@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { whispers, selfTest, kit, failsWith, timers } from "./helpers/selftest-env.mjs";
 import { flakySteps } from "../scripts/selftest/runner.mjs";
-import { holdAwake, waitForStart } from "../scripts/selftest/gate.mjs";
+import { holdAwake, visibleTimeLimit, waitForStart } from "../scripts/selftest/gate.mjs";
 
 /** A token on a 100 px grid whose update lands at once, as an update with { animate: false } does. */
 function token(name, x, y, scene) {
@@ -192,4 +192,129 @@ test("run({ repeat: 3 }) runs each suite 3 times, counts a flaky step as failed 
   assert.match(whispers.at(-1).content, /FLAKY<\/b> wobbly: passed 2 of 3 runs/);
   assert.match(whispers.at(-1).content, /run 3 times/);
   assert.equal(timers(), 0, "no timer left behind");
+});
+
+// 1.17.1: a run always ends with a whisper (live run of 2026-12-18 ended with none after Flight Plan's 3-run).
+test("a suite whose run throws gets a failed line, the other suites still run, and the whisper still comes", async () => {
+  const { runState } = await import("../scripts/selftest/env.mjs");
+  const before = whispers.length;
+  selfTest.register("mod-crash", async t => { await t.step("ok", async () => t.ok(true)); });
+  selfTest.register("mod-after", async t => { await t.step("ok", async () => t.ok(true)); });
+  // A throw outside the suite's own try (as from a lost socket while saving parts).
+  const realSet = game.settings.set;
+  let thrown = false;
+  game.settings.set = async (ns, key, v) => {
+    if (key === "selfTestState" && v?.["mod-crash"] && !thrown) { thrown = true; throw new Error("socket closed"); }
+    return realSet.call(game.settings, ns, key, v);
+  };
+  try {
+    await selfTest.runPending({ force: true });
+  } finally { game.settings.set = realSet; }
+  assert.equal(whispers.length, before + 1, "one whisper");
+  const text = whispers.at(-1).content;
+  assert.match(text, /The run stopped: socket closed/, text);
+  assert.equal(runState.running, false, "the run is over and can start again");
+});
+
+test("a suite stuck outside its steps is stopped at its time limit and reported", async () => {
+  selfTest.register("mod-stuck", async t => { await t.step("ok", async () => t.ok(true)); await new Promise(() => {}); });
+  const { suites } = await import("../scripts/selftest/env.mjs");
+  let r;
+  try { r = await selfTest.runSuite("mod-stuck", { suiteTimeout: 50 }); } finally { suites.delete("mod-stuck"); }
+  const fail = r.steps.find(s => s.pass === false);
+  assert.match(fail?.error ?? "", /did not finish within 0 minutes of the page being in view and was stopped/);
+  assert.equal(r.passed, 1, "the steps before it still count");
+});
+
+test("the whisper lists at most 15 failures per module and says how many more; long errors are cut", async () => {
+  selfTest.register("mod-many", async t => {
+    for (let i = 0; i < 40; i++) await t.step(`step ${i}`, async () => t.ok(false, `bad ${"x".repeat(1000)}`));
+  });
+  await selfTest.runPending({ force: true });
+  const text = whispers.at(-1).content;
+  assert.equal((text.match(/<li>step \d+:/g) ?? []).length, 15);
+  assert.match(text, /and 25 more \(see Data\/usedtp-logs\/selftest\/mod-many-latest\.json\)/);
+  assert.ok(!text.includes("x".repeat(400)), "errors cut to 300 characters");
+});
+
+test("when Foundry refuses the whisper, a short one with the counts is posted instead", async () => {
+  selfTest.register("mod-refused", async t => { await t.step("ok", async () => t.ok(true)); });
+  const real = ChatMessage.implementation.create;
+  let first = true;
+  ChatMessage.implementation.create = async d => { if (first) { first = false; throw new Error("payload too large"); } return real(d); };
+  try { await selfTest.runPending({ force: true }); } finally { ChatMessage.implementation.create = real; }
+  const text = whispers.at(-1).content;
+  assert.match(text, /mod-refused[^<]*: 1 passed \/ 0 failed/);
+  assert.doesNotMatch(text, /The run stopped/, "a refused card is not a stopped run");
+  assert.match(text, /Full results: Data\/usedtp-logs\/selftest/);
+});
+
+test("the suite's time limit counts only time with the page in view", async () => {
+  const d = page("hidden");
+  try {
+    let stopped = null;
+    const run = visibleTimeLimit(new Promise(() => {}), 40, "too long", { tick: 5 }).catch(e => { stopped = e.message; });
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(stopped, null, "120 ms hidden used none of the 40 ms");
+    d.set("visible");
+    await run;
+    assert.equal(stopped, "too long", "stopped once 40 ms in view had passed");
+  } finally { delete globalThis.document; }
+});
+
+test("a step waits for a hidden page to come back, runs, and says the run goes on", async () => {
+  const d = page("hidden");
+  const notes = [];
+  const realUi = globalThis.ui;
+  globalThis.ui = { ...realUi, notifications: { ...realUi?.notifications, info: m => notes.push(m) } };
+  try {
+    const t = kit();
+    setTimeout(() => d.set("visible"), 30);
+    await t.step("after a pause", async () => t.ok(true));
+    assert.equal(t.steps[0].pass, true);
+    assert.match(notes.join(" "), /back in view, the run goes on/);
+  } finally { globalThis.ui = realUi; delete globalThis.document; }
+});
+
+test("a step cut short by a hidden page in one run is not called flaky", () => {
+  const run = (...steps) => ({ steps });
+  const out = flakySteps([
+    run({ name: "move", feature: null, pass: true }),
+    run({ name: "move", feature: null, pass: null, notRun: "the Foundry page was hidden", hidden: true }),
+    run({ name: "move", feature: null, pass: true })
+  ]);
+  assert.deepEqual(out, []);
+});
+
+test("run({ modules }) runs only those suites, and first removes what a stopped run left in the sandbox", async () => {
+  let a = 0, b = 0;
+  selfTest.register("mod-only-a", async t => { a++; await t.step("ok", async () => t.ok(true)); });
+  selfTest.register("mod-only-b", async t => { b++; await t.step("ok", async () => t.ok(true)); });
+  const gone = [];
+  const folder = { name: "usedtp self-test" };
+  const left = { id: "oldScene", folder, flags: { "usedtp-logger": { run: "lost" } }, ownership: {}, delete: async () => gone.push("oldScene") };
+  const realScenes = game.scenes;
+  game.scenes = { contents: [left] };
+  try {
+    await selfTest.runPending({ force: true, modules: ["mod-only-a"] });
+  } finally { game.scenes = realScenes; }
+  assert.deepEqual([a, b], [1, 0]);
+  assert.deepEqual(gone, ["oldScene"]);
+});
+
+test("a suite whose own run throws gets a failed line naming the error; the suites after it still run", async () => {
+  let after = 0;
+  selfTest.register("mod-zz-after", async t => { after++; await t.step("ok", async () => t.ok(true)); });
+  const real = foundry.utils.randomID;
+  let armed = true;
+  // The first new self-test context throws, as an error inside the runner before the suite's own try would.
+  foundry.utils.randomID = (...a) => {
+    if (armed && new Error().stack.includes("TestContext")) { armed = false; throw new Error("boom in the runner"); }
+    return real(...a);
+  };
+  try { await selfTest.runPending({ force: true }); } finally { foundry.utils.randomID = real; }
+  const text = whispers.at(-1).content;
+  assert.match(text, /self-test run: the run stopped: boom in the runner/, text);
+  assert.equal(after, 1, "the next suite still ran");
+  assert.doesNotMatch(text, /The run stopped:/, "the run itself went on to the end");
 });

@@ -5,8 +5,12 @@ import { wait } from "./env.mjs";
 
 /** How long a run waits for Foundry to be ready and its page to be in view before it gives up (not started). */
 export const START_TIMEOUT_MS = 120000;
-/** How long a step waits for the page to come back into view before it is recorded as not run. */
-export const VISIBLE_TIMEOUT_MS = 60000;
+/**
+ * How long a step waits for the page to come back into view before it is recorded as not run: no limit (1.17.1).
+ * While the page is hidden the browser slows its timers to about one a minute, so the run pauses between steps
+ * and goes on when the page is back. The suite's time limit counts only time in view.
+ */
+export const VISIBLE_TIMEOUT_MS = Infinity;
 
 const doc = () => globalThis.document;
 
@@ -54,6 +58,27 @@ export async function waitVisible({ timeout = VISIBLE_TIMEOUT_MS, interval = 250
     await wait(interval);
   }
   return true;
+}
+
+/**
+ * Settles with `promise`, or rejects with an Error(msg) once the page has been in view for `ms` in all. Time with the
+ * page hidden does not count, because a hidden page runs its timers about once a minute (1.17.1).
+ */
+export function visibleTimeLimit(promise, ms, msg, { tick = 1000 } = {}) {
+  let timer;
+  let used = 0;
+  let last = Date.now();
+  const limit = new Promise((_, reject) => {
+    const check = () => {
+      const now = Date.now();
+      if (pageVisible()) used += now - last;
+      last = now;
+      if (used >= ms) return reject(new Error(msg));
+      timer = setTimeout(check, Math.min(tick, Math.max(1, ms - used)));
+    };
+    timer = setTimeout(check, Math.min(tick, ms));
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 /**

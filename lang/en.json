@@ -82,6 +82,9 @@
       "someFailed": "usedtp self-test: some tests failed. See the whisper and usedtp Logs.",
       "dryRunBusy": "A self-test or dry run is already running in this browser. Wait for its result in chat.",
       "dryRunStarted": "{title} dry run ({tag}) started. Wait for the result in chat.",
+      "busy": "usedtp self-test: a run is already going in this browser. Wait for its whisper.",
+      "locked": "usedtp self-test: another browser of a GM is running the self-test. Its whisper will come there.",
+      "noWhisper": "usedtp self-test: the result whisper could not be posted. Results are in usedtp-logs/selftest.",
       "notStarted": "usedtp self-test not started: {reason}. It runs again the next time the world loads."
     },
     "digest": {

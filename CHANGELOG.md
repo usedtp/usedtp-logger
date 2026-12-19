@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.17.1
+- Fix: a self-test run could end with no whisper at all (seen live on 2026-12-18 during Flight Plan's 3-run). Now:
+  - The whisper always comes. A suite whose run errors gets a failed line that names the error, and the suites after it still run. If something else stops the run, a short whisper says so and lists what ran.
+  - A run no longer crawls or fails because the Foundry page went out of view. The browser runs a hidden page's timers about once a minute, so the run now pauses between steps while the page is hidden and goes on when it is back, with a notice. A step cut short by a hidden page is not counted as flaky.
+  - Each suite is stopped after 30 minutes with its page in view, so a stuck suite is reported instead of holding the run and its whisper forever.
+  - The whisper lists at most 15 failures per module and says how many more are in the result file; long errors are cut. If Foundry still refuses the card, a short one with the counts is posted.
+  - A run first removes what a stopped run left in the self-test sandbox (its scene, actors, combat).
+  - Messages when a run is already going in this browser, or another GM browser holds the run.
+- New: `UsedtpLogger.selfTest.run({ force: true, repeat: 3, modules: ["flight-plan"] })` runs only the named modules.
+
 ## 1.17.0
 - Live self-tests are steadier by construction. Most retests of a build were caused by faults in the test steps, not the modules, and the same faults kept coming back because each step was written from scratch. The fixes now live in the test kit:
   - No run starts while Foundry is still loading or its page is hidden. After 2 minutes the run is skipped and runs again on the next load.
