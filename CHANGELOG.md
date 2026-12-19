@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.17.4
+- Fix: a step running when the Foundry page went out of view timed out and was recorded as not run, instead of waiting (seen live on 2026-12-19: 5 Flight Plan steps). Since 1.17.1 the run paused only between steps; a step already running kept a 30-second limit on the wall clock while the browser slowed the hidden page's timers. Now a step's limit counts only time with the page in view, and a step cut short by a hidden page runs once more when the page is back, after the suite's reset. Only if it is cut short again is it recorded as not run.
+
 ## 1.17.3
 - One whisper to paste: the last self-test whisper now repeats, for every module not run this time, its saved result with its failure and not-run lines. Modules with a failure are listed first, so the other modules' lines never push a failure out of sight. A result saved by an older version shows its counts only until that module runs again.
 - A FLAKY line now says why a run did not run the step (seen live on 2026-12-19: a Flight Plan step skipped one of 3 runs with no reason shown).
