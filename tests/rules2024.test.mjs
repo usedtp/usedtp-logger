@@ -157,11 +157,11 @@ test("items2014 lists 2014 items in the world and on actors, and leaves sandbox 
 });
 
 /** Runs only the kit suite's world step about 2014 items, against this world. */
-async function world2014Step(items, actors) {
-  const before = { items: game.items, actors: game.actors, system: game.system };
+async function world2014Step(items, actors, packs = []) {
+  const before = { items: game.items, actors: game.actors, system: game.system, packs: game.packs };
   const warns = [];
   setCore({ MODULE_ID: "usedtp-logger", get: () => ({ debug() {}, info() {}, warn: (msg, data) => warns.push({ msg, data }), error() {}, report() {} }) });
-  Object.assign(game, { items, actors, system: { id: "dnd5e" } });
+  Object.assign(game, { items, actors, system: { id: "dnd5e" }, packs });
   let ran = 0, failure = "";
   const t = {
     step: async (name, fn) => {
@@ -204,4 +204,14 @@ test("world self-test: a 2014 item fails only on a player character; the rest is
     assert.equal(none.failure, "");
     assert.equal(none.warns.length, 0, "nothing made for 2014: no warning");
   } finally { sandboxActors.delete("a5"); }
+});
+
+// 1.17.5: the swap macro threw on Mick's real world; the world step now works out its plan on the real compendiums.
+test("world self-test: a failing 2014 check says what UsedtpLogger.swap2014() would do, read from the compendiums", async () => {
+  const item = (name, type, rules = "2014") => ({ name, type, system: { source: { rules } } });
+  const hero = { id: "a1", name: "Hero", type: "character", hasPlayerOwner: true, items: [item("Mage Armor", "spell"), item("Staff of Testing", "weapon")] };
+  const spells = { collection: "dnd5e.spells24", documentName: "Item",
+    getIndex: async options => { if (options?.fields) throw new TypeError("Cannot use 'in' operator to search for 'rules' in 1"); return [{ _id: "s1", name: "Mage Armor", type: "spell" }]; } };
+  const { failure } = await world2014Step([], [hero], [spells]);
+  assert.match(failure, /swap2014\(\) would replace: Mage Armor from dnd5e\.spells24; leave alone \(no single 2024 version\): Staff of Testing/, failure);
 });

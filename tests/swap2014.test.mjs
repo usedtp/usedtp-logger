@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { whispers } from "./helpers/selftest-env.mjs";
-import { BACKUP_FOLDER, keepFields, planSwap, swap2014 } from "../scripts/swap2014.mjs";
+import { BACKUP_FOLDER, keepFields, planSwap, rulesOf, swap2014 } from "../scripts/swap2014.mjs";
 
 // Built at run time, so this file never names a 2014 compendium itself.
 const old = name => ["dnd5e", name].join(".");
@@ -26,7 +26,11 @@ function actor(name, { type = "character", players = true, items = [] } = {}) {
 function pack(collection, entries, { type = "Item" } = {}) {
   return {
     collection, documentName: type, read: 0,
-    async getIndex() { this.read++; return entries; },
+    // Foundry in Mick's world threw this when the index was asked for extra fields (2026-12-19); the plain index works.
+    async getIndex(options) {
+      if (options?.fields) throw new TypeError("Cannot use 'in' operator to search for 'rules' in 1");
+      this.read++; return entries;
+    },
     async getDocument(id) {
       const e = entries.find(x => x._id === id);
       const data = { _id: id, name: e.name, type: e.type, system: { source: { rules: "2024" }, method: "spell", prepared: 0, equipped: false, quantity: 1, description: "2024 text" } };
@@ -120,4 +124,18 @@ test("swap2014 keeps the old item when the 2024 one cannot be added", async () =
     assert.deepEqual(w.wizard.deleted, []);
     assert.match(whispers.at(-1).content, /Mage Armor \(spell\) on Test Wizard: not replaced<\/b> \(refused\)/);
   } finally { restore(); }
+});
+
+test("rulesOf reads dnd5e's source rules and never throws on a source that is not an object", () => {
+  assert.equal(rulesOf({ system: { source: { rules: "2024", revision: 1 } } }), "2024");
+  assert.equal(rulesOf({ _source: { system: { source: { rules: "2014" } } } }), "2014");
+  for (const odd of [{ system: { source: 1 } }, { system: { source: "SRD 5.1" } }, { system: {} }, {}, null]) assert.equal(rulesOf(odd), "", JSON.stringify(odd));
+});
+
+test("a compendium that cannot be read is listed in the plan; the others are still used", async () => {
+  const { wizard, packs } = world();
+  packs.push({ collection: "world.broken24", documentName: "Item", metadata: { flags: { dnd5e: { rulesVersion: "modern" } } }, getIndex: async () => { throw new Error("index refused"); } });
+  const plan = await planSwap([wizard], packs);
+  assert.deepEqual(plan.swaps.map(s => s.item.name), ["Mage Armor"]);
+  assert.deepEqual(plan.unread, ["world.broken24: index refused"]);
 });
