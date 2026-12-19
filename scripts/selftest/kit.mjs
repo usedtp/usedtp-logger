@@ -162,10 +162,12 @@ export class TestContext {
     this.current = name;
     const feature = this.inFeature;
     // A hidden page draws no frames: a step started or failed while hidden proves nothing (1.17.0).
+    const wasHidden = !pageVisible();
     if (!(await waitVisible({ timeout: this.visibleTimeout }))) {
-      this.steps.push({ name, feature, pass: null, notRun: HIDDEN, ms: 0 });
+      this.steps.push({ name, feature, pass: null, notRun: HIDDEN, hidden: true, ms: 0 });
       return;
     }
+    if (wasHidden) globalThis.ui?.notifications?.info?.("usedtp self-test: the Foundry page is back in view, the run goes on.");
     const hiddenBefore = this.hidden.count;
     const start = Date.now();
     try {
@@ -174,7 +176,7 @@ export class TestContext {
     } catch (err) {
       if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
       else if (this.hidden.count !== hiddenBefore || !pageVisible()) {
-        this.steps.push({ name, feature, pass: null, notRun: `${HIDDEN}; it failed with: ${err?.message ?? err}`, ms: Date.now() - start });
+        this.steps.push({ name, feature, pass: null, notRun: `${HIDDEN}; it failed with: ${err?.message ?? err}`, hidden: true, ms: Date.now() - start });
       } else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
     }
   }

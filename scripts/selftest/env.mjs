@@ -27,6 +27,8 @@ export const DICE_ENTRY_OVERRIDES = [
 export const AUTO_DELAY_MS = 8000;
 export const LOCK_MS = 700;
 export const STEP_TIMEOUT_MS = 30000;
+/** A whole suite run is stopped after this (1.17.1): a suite stuck outside its steps must not hold the run forever. */
+export const SUITE_TIMEOUT_MS = 30 * 60 * 1000;
 export const FOLDER = "usedtp self-test";
 /** Flag scope that marks what a run made (flags["usedtp-logger"].run = runId), so a resumed run can remove a lost run's leftovers. */
 export const FLAG_SCOPE = MODULE_ID;

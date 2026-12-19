@@ -1,9 +1,9 @@
 import { esc } from "../util.mjs";
-import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, getLogger, isSandboxCard, notRunOf, passedCount, setting, runState, suites, sweepSandboxCards, wait } from "./env.mjs";
+import { AUTO_DELAY_MS, CLIENT, FLAG_SCOPE, LOCK_MS, MODULE_ID, SUITE_TIMEOUT_MS, getLogger, isSandboxCard, notRunOf, passedCount, setting, runState, suites, sweepSandboxCards, wait } from "./env.mjs";
 import { forget, forgetLock, remember, rememberLock } from "./recover.mjs";
 import { TestContext, overrideDiceEntry } from "./kit.mjs";
-import { loadParts, saveResult, sweepRuns, watchRedWarnings } from "./results.mjs";
-import { holdAwake, waitForStart, watchHidden } from "./gate.mjs";
+import { RESULT_DIR, loadParts, saveResult, sweepRuns, watchRedWarnings } from "./results.mjs";
+import { holdAwake, visibleTimeLimit, waitForStart, watchHidden } from "./gate.mjs";
 
 
 export function registerSettings() {
@@ -69,7 +69,7 @@ export function requireGM() {
   if (!game.user?.isGM) throw new Error("only a GM can run self-tests");
 }
 
-export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false, startTimeout } = {}) {
+export async function runSuite(moduleId, { tag, only, steps, upTo = false, resume = false, sha = null, layout = false, startTimeout, suiteTimeout = SUITE_TIMEOUT_MS } = {}) {
   requireGM();
   const entry = suites.get(moduleId);
   if (!entry) throw new Error(`no self-test registered for ${moduleId}`);
@@ -119,7 +119,10 @@ export async function runSuite(moduleId, { tag, only, steps, upTo = false, resum
     // v14 messageMode uses "gm"; the older rollMode used "gmroll".
     if (modeKey) await game.settings.set("core", modeKey, modeKey === "messageMode" ? "gm" : "gmroll");
     if (t.resume) await sweepRuns(t.runId);
-    await entry.suite(t);
+    // A suite stuck outside its steps would hold the whole run and its whisper forever (1.17.1).
+    // Only time with the page in view counts, so a GM who looks away does not fail the run (1.17.1).
+    await visibleTimeLimit(Promise.resolve().then(() => entry.suite(t)), suiteTimeout,
+      `the suite did not finish within ${Math.round(suiteTimeout / 60000)} minutes of the page being in view and was stopped`);
     for (const id of t.skipped ? [] : wanted ?? []) {
       if (!t.reached.has(id)) t.steps.push({ name: `unknown feature ${id}`, feature: null, pass: false, error: `the suite has no feature "${id}"; it has: ${[...t.reached].join(", ") || "none"}` });
     }
@@ -182,7 +185,7 @@ export async function runRepeated(moduleId, { repeat = 1, ...options } = {}) {
 }
 
 const stepId = s => `${s.feature ?? ""}\u0000${s.name}`;
-const outcome = s => (!s ? "missing" : s.pass === true ? "pass" : s.pass === false ? "fail" : "not run");
+const outcome = s => (!s ? "missing" : s.hidden ? "hidden" : s.pass === true ? "pass" : s.pass === false ? "fail" : "not run");
 
 /** Steps whose outcome is not the same in every run, with each run's outcome and the first error. */
 export function flakySteps(runs) {
@@ -192,7 +195,8 @@ export function flakySteps(runs) {
   for (const id of ids) {
     const found = runs.map(r => r.steps.find(s => stepId(s) === id));
     const results = found.map(outcome);
-    if (new Set(results).size === 1) continue;
+    // A run cut short by a hidden page says nothing about the step, so it is left out of the comparison.
+    if (new Set(results.filter(x => x !== "hidden")).size <= 1) continue;
     const first = found.find(Boolean);
     const error = found.find(s => s?.pass === false)?.error ?? null;
     const passes = results.filter(x => x === "pass").length;
@@ -203,13 +207,18 @@ export function flakySteps(runs) {
 }
 
 /** Run every suite whose module version has not been tested yet (or all, with force). `repeat` runs each suite that many times. */
-export async function runPending({ force = false, repeat = 1 } = {}) {
+export async function runPending({ force = false, repeat = 1, modules = null } = {}) {
   // During a dry run the branch suite is registered under the module id: never store its result as the installed one.
-  if (runState.running || runState.dryRunning || !game.user?.isGM) return [];
+  if (!game.user?.isGM) return [];
+  if (runState.running || runState.dryRunning) {
+    ui.notifications?.warn(game.i18n.localize("USEDTPLOG.selfTest.busy"));
+    return [];
+  }
   const state = foundry.utils.deepClone(setting("selfTestState", {}) ?? {});
   const ids = [...suites.keys()];
   const versions = await Promise.all(ids.map(id => installedVersion(id)));
-  const pending = ids.filter((id, i) => force || state[id]?.version !== versions[i]);
+  // `modules` (module ids) narrows the run, so a single suite's 3-run need not run every other suite again.
+  const pending = ids.filter((id, i) => (force || state[id]?.version !== versions[i]) && (!modules || modules.includes(id)));
   if (!pending.length) return [];
   // Checked once for the batch, so a hidden page does not make every suite wait in turn (1.17.0).
   const notReady = await waitForStart();
@@ -224,12 +233,22 @@ export async function runPending({ force = false, repeat = 1 } = {}) {
   try {
     if (!(await claimRun())) {
       getLogger(MODULE_ID).warn("self-test run skipped: another browser holds the self-test lock", { pending, lock: setting("selfTestLock", {}) });
+      ui.notifications?.warn(game.i18n.localize("USEDTPLOG.selfTest.locked"));
       return results;
     }
     ui.notifications?.info(game.i18n.format("USEDTPLOG.selfTest.running", { count: pending.length }));
+    // What a stopped run left in the sandbox (its scene, actors, combat) goes first (1.17.1).
+    try { await sweepRuns(null); } catch (err) { await getLogger(MODULE_ID).warn("self-test leftovers not swept", { error: err?.message }); }
     for (const id of pending) {
-      const r = await runRepeated(id, { repeat });
+      // An error in one suite's run is that suite's result, never the end of the run: the whisper always comes (1.17.1).
+      let r;
+      try { r = await runRepeated(id, { repeat }); } catch (err) {
+        await getLogger(id).error("self-test run stopped", err, { moduleId: id });
+        r = { moduleId: id, title: suites.get(id)?.title ?? id, version: versions[ids.indexOf(id)], failed: 1, passed: 0, notRun: 0, skipped: null,
+          crashed: true, steps: [{ name: "self-test run", pass: false, error: `the run stopped: ${err?.message ?? err}` }] };
+      }
       results.push(r);
+      if (r.crashed) continue;
       // A skipped suite is not marked as tested, so it runs again on the next load.
       if (!r.skipped) {
         state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed, notRun: r.notRun };
@@ -237,6 +256,10 @@ export async function runPending({ force = false, repeat = 1 } = {}) {
       }
     }
     await whisperSummary(results, { tested: ids.filter(id => !pending.includes(id)).map(id => ({ moduleId: id, ...state[id] })), missing: unregistered() });
+  } catch (err) {
+    // Anything else that went wrong still reaches the GM, with what ran so far.
+    await getLogger(MODULE_ID).error("self-test run stopped", err, { done: results.map(r => r.moduleId) });
+    await whisperShort(results, err);
   } finally {
     await releaseRun();
     runState.running = false;
@@ -269,6 +292,27 @@ export async function releaseRun() {
 }
 
 
+/** Failures and flaky steps listed per module in the whisper; the rest are in the result file. */
+export const WHISPER_MAX_ROWS = 15;
+/** Longest error text shown in the whisper. */
+export const WHISPER_MAX_ERROR = 300;
+const cut = (text, n = WHISPER_MAX_ERROR) => { const s = String(text ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
+
+/** A short whisper (counts only) when the full one cannot be posted, or the run stopped. Never throws. */
+export async function whisperShort(results, err = null) {
+  const lines = results.map(r => `<li>${esc(r.title ?? r.moduleId)} ${esc(r.version ?? "?")}: ${counts(r)}</li>`).join("");
+  const why = err ? `<p><b>The run stopped: ${esc(cut(err?.message ?? err))}</b></p>` : "";
+  try {
+    await ChatMessage.implementation.create({
+      content: `<b>usedtp self-test</b>${why}<ul>${lines}</ul><p>Full results: Data/${RESULT_DIR}</p>`,
+      whisper: game.users.filter(u => u.isGM).map(u => u.id), speaker: { alias: "usedtp self-test" }
+    });
+  } catch (e) {
+    await getLogger(MODULE_ID).error("self-test whisper not posted", e);
+    ui.notifications?.error(game.i18n.localize("USEDTPLOG.selfTest.noWhisper"));
+  }
+}
+
 export const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun ?? 0} not run`;
 /** Each step that did not run, with why. */
 export const notRunList = r => (r.notRunSteps ?? []).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`).join("");
@@ -292,9 +336,12 @@ export async function whisperSummary(results, { tested = [], missing = [] } = {}
   const ran = results.map(r => {
     const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
     const flakyIds = new Set((r.flaky ?? []).map(f => f.id));
-    const fails = r.steps.filter(s => s.pass === false && !flakyIds.has(stepId(s))).map(s => `<li>${esc(s.name)}: ${esc(s.error)}</li>`).join("");
-    const flaky = (r.flaky ?? []).map(f => `<li><b>FLAKY</b> ${esc(f.name)}: ${esc(f.note)}</li>`).join("");
-    const rows = fails + flaky + notRunList(r);
+    const all = [
+      ...(r.flaky ?? []).map(f => `<li><b>FLAKY</b> ${esc(f.name)}: ${esc(cut(f.note))}</li>`),
+      ...r.steps.filter(s => s.pass === false && !flakyIds.has(stepId(s))).map(s => `<li>${esc(s.name)}: ${esc(cut(s.error))}</li>`)
+    ];
+    const more = all.length > WHISPER_MAX_ROWS ? `<li>and ${all.length - WHISPER_MAX_ROWS} more (see Data/${RESULT_DIR}/${esc(r.moduleId)}-latest.json)</li>` : "";
+    const rows = all.slice(0, WHISPER_MAX_ROWS).join("") + more + notRunList(r);
     const runs = r.repeat ? ` (run ${r.repeat} times: ${r.runs.map(x => `${x.passed}/${x.failed}`).join(", ")} passed/failed)` : "";
     return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${runs}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
   }).join("");
@@ -302,11 +349,17 @@ export async function whisperSummary(results, { tested = [], missing = [] } = {}
   const already = tested.map(r => `<li>${esc(title(r.moduleId))} ${esc(r.version ?? "?")}: already tested at this version (${
     r.failed ? `<b>${counts(r)}</b>` : counts(r)}), not run again</li>`).join("");
   const none = missing.map(m => `<li><b>${esc(m.title)} ${esc(m.version)}: no self-test registered this load</b> (its ready hook failed or it has none; see its log)</li>`).join("");
-  await ChatMessage.implementation.create({
-    content: `<b>usedtp self-test</b><ul>${ran}${already}${none}</ul>`,
-    whisper: game.users.filter(u => u.isGM).map(u => u.id),
-    speaker: { alias: "usedtp self-test" }
-  });
+  try {
+    await ChatMessage.implementation.create({
+      content: `<b>usedtp self-test</b><ul>${ran}${already}${none}</ul>`,
+      whisper: game.users.filter(u => u.isGM).map(u => u.id),
+      speaker: { alias: "usedtp self-test" }
+    });
+  } catch (err) {
+    // Foundry can refuse a very long card: post the counts instead, so the GM always hears how the run went (1.17.1).
+    await getLogger(MODULE_ID).error("self-test whisper refused, short one posted", err);
+    await whisperShort(results);
+  }
   const anyFailed = results.some(r => r.failed);
   ui.notifications?.[anyFailed ? "error" : "info"](game.i18n.localize(anyFailed ? "USEDTPLOG.selfTest.someFailed" : "USEDTPLOG.selfTest.allPassed"));
 }
