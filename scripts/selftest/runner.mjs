@@ -185,7 +185,7 @@ export async function runRepeated(moduleId, { repeat = 1, ...options } = {}) {
 }
 
 const stepId = s => `${s.feature ?? ""}\u0000${s.name}`;
-const outcome = s => (!s ? "missing" : s.hidden ? "hidden" : s.pass === true ? "pass" : s.pass === false ? "fail" : "not run");
+const outcome = s => (!s ? "missing" : s.hidden ? "hidden" : s.blocked ? "blocked" : s.pass === true ? "pass" : s.pass === false ? "fail" : "not run");
 
 /** Steps whose outcome is not the same in every run, with each run's outcome and the first error. */
 export function flakySteps(runs) {
@@ -196,7 +196,8 @@ export function flakySteps(runs) {
     const found = runs.map(r => r.steps.find(s => stepId(s) === id));
     const results = found.map(outcome);
     // A run cut short by a hidden page says nothing about the step, so it is left out of the comparison.
-    if (new Set(results.filter(x => x !== "hidden")).size <= 1) continue;
+    // A run blocked by an earlier reset failure says nothing about the step either: the reset failure is the fault.
+    if (new Set(results.filter(x => x !== "hidden" && x !== "blocked")).size <= 1) continue;
     const first = found.find(Boolean);
     const error = found.find(s => s?.pass === false)?.error ?? null;
     const passes = results.filter(x => x === "pass").length;
@@ -315,7 +316,14 @@ export async function whisperShort(results, err = null) {
 
 export const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun ?? 0} not run`;
 /** Each step that did not run, with why. */
-export const notRunList = r => (r.notRunSteps ?? []).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`).join("");
+export const notRunList = r => {
+  const list = r.notRunSteps ?? [];
+  const blocked = list.filter(s => s.blocked);
+  const rows = list.filter(s => !s.blocked).map(s => `<li><b>NOT RUN</b> ${esc(s.name)}: ${esc(s.reason)}</li>`);
+  // Steps blocked by one reset failure are one line: the failure itself is listed with the failures (1.17.2).
+  if (blocked.length) rows.push(`<li><b>BLOCKED</b> ${blocked.length} step(s) not run: ${esc(blocked[0].reason)}</li>`);
+  return rows.slice(0, WHISPER_MAX_ROWS).join("") + (rows.length > WHISPER_MAX_ROWS ? `<li>and ${rows.length - WHISPER_MAX_ROWS} more not run</li>` : "");
+};
 
 /**
  * Active modules that need usedtp Logger but registered no self-test this load (its ready hook threw, or it has none).

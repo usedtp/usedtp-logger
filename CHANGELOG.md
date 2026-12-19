@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.17.2
+- One stuck window no longer reads as 100 failures. In the live 3-run of 2026-12-18, Flight Plan's second run failed 101 steps with the same "planner closed" error: one step left the planner open and every later step failed on its own clean-up. Now a step's clean-up goes through `t.reset(fn)` (or `t.beforeEach(fn)` for every step): the first failed clean-up is the one fault, the steps after it are blocked (not run) until a clean-up works again, and the whisper shows one BLOCKED line with the count. Blocked steps are not counted as flaky.
+
 ## 1.17.1
 - Fix: a self-test run could end with no whisper at all (seen live on 2026-12-18 during Flight Plan's 3-run). Now:
   - The whisper always comes. A suite whose run errors gets a failed line that names the error, and the suites after it still run. If something else stops the run, a short whisper says so and lists what ran.

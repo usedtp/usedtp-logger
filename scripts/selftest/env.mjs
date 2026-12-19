@@ -100,6 +100,6 @@ export class NotRunError extends Error {}
 export const newRunId = () => globalThis.foundry?.utils?.randomID?.() ?? Math.random().toString(36).slice(2, 18);
 export const passedCount = steps => steps.filter(s => s.pass === true).length;
 export const failedCount = steps => steps.filter(s => s.pass === false).length;
-export const notRunOf = steps => steps.filter(s => s.notRun !== undefined).map(s => ({ name: s.name, reason: s.notRun }));
+export const notRunOf = steps => steps.filter(s => s.notRun !== undefined).map(s => ({ name: s.name, reason: s.notRun, ...(s.blocked ? { blocked: true } : {}) }));
 
 export const stepKeys = list => [...new Set(list.map(e => `${e.name}${e.upTo ? " (upTo)" : ""}`))].sort();

@@ -318,3 +318,74 @@ test("a suite whose own run throws gets a failed line naming the error; the suit
   assert.equal(after, 1, "the next suite still ran");
   assert.doesNotMatch(text, /The run stopped:/, "the run itself went on to the end");
 });
+
+// 1.17.2: one stuck window is one fault, not a failure in every later step (live 3-run, 2026-12-18: 101 steps).
+test("t.beforeEach runs before every step; when it fails, that step fails once and the next ones are blocked until it works", async () => {
+  const t = kit();
+  let stuck = false;
+  const ran = [];
+  t.beforeEach(async () => { if (stuck) throw new Error("planner still open"); });
+  await t.step("one", async () => { ran.push("one"); stuck = true; });
+  await t.step("two", async () => ran.push("two"));
+  await t.step("three", async () => ran.push("three"));
+  stuck = false;
+  await t.step("four", async () => ran.push("four"));
+  stuck = true;
+  await t.step("five", async () => ran.push("five"));
+  assert.deepEqual(ran, ["one", "four"], "steps behind a failed reset do not run");
+  assert.deepEqual(t.steps.map(s => s.pass), [true, false, null, true, false], "after it worked again, a new failure is a new fault");
+  assert.match(t.steps[1].error, /the reset before the step failed: planner still open/);
+  assert.equal(t.steps[2].blocked, true);
+  assert.match(t.steps[2].notRun, /blocked: .*planner still open \(first at "two"\)/);
+});
+
+test("blocked steps are one BLOCKED line in the whisper and are not called flaky; only the first fault is", async () => {
+  let n = 0;
+  selfTest.register("mod-cascade", async t => {
+    n++;
+    let open = false;
+    t.beforeEach(() => { if (open) throw new Error("planner still open"); });
+    await t.step("opens the planner", async () => { if (n === 2) open = true; });
+    for (let i = 0; i < 20; i++) await t.step(`later ${i}`, async () => t.ok(true));
+  });
+  const r = (await selfTest.runPending({ force: true, repeat: 3, modules: ["mod-cascade"] }))[0];
+  assert.deepEqual(r.runs.map(x => x.failed), [0, 1, 0], "run 2 has one fault, not 20");
+  assert.deepEqual(r.flaky.map(f => f.name), ["later 0"], "only the step that met the stuck reset");
+  const text = whispers.at(-1).content;
+  assert.equal((text.match(/FLAKY/g) ?? []).length, 1, text);
+});
+
+test("a run with a stuck reset whispers the one fault and one BLOCKED line with the count", async () => {
+  selfTest.register("mod-stuck-ui", async t => {
+    let open = false;
+    t.beforeEach(() => { if (open) throw new Error("planner still open"); });
+    await t.step("opens the planner", async () => { open = true; });
+    for (let i = 0; i < 30; i++) await t.step(`later ${i}`, async () => t.ok(true));
+  });
+  const r = (await selfTest.runPending({ force: true, modules: ["mod-stuck-ui"] }))[0];
+  assert.equal(r.failed, 1);
+  assert.equal(r.notRun, 29);
+  const text = whispers.at(-1).content;
+  assert.match(text, /<li>later 0: the reset before the step failed: planner still open<\/li>/);
+  assert.match(text, /BLOCKED<\/b> 29 step\(s\) not run: blocked: the reset before the step failed: planner still open \(first at &quot;later 0&quot;\)|BLOCKED<\/b> 29 step\(s\) not run: blocked: the reset before the step failed: planner still open \(first at "later 0"\)/);
+  assert.equal((text.match(/NOT RUN/g) ?? []).length, 0, "no line per blocked step");
+});
+
+test("t.reset inside a step: a failed reset is one fault, later failed resets are blocked, a working one ends the block", async () => {
+  const t = kit();
+  let open = false;
+  const close = async () => { if (open) throw new Error("planner closed (no New leg on the bar)"); };
+  const cleanStep = (name, fn) => t.step(name, async () => { await t.reset(close); await fn(); });
+  await cleanStep("leaves it open", async () => { open = true; });
+  await cleanStep("next", async () => {});
+  await cleanStep("after", async () => {});
+  open = false;
+  await cleanStep("works again", async () => {});
+  await t.step("a real failure", async () => t.ok(false, "bug"));
+  open = true;
+  await cleanStep("stuck again", async () => {});
+  assert.deepEqual(t.steps.map(s => s.pass), [true, false, null, true, false, false], "a new stuck reset is a new fault");
+  assert.match(t.steps[1].error, /the reset before the step failed: planner closed/);
+  assert.equal(t.steps[2].blocked, true);
+  assert.match(t.steps[4].error, /bug/, "a step's own failure is still a failure");
+});

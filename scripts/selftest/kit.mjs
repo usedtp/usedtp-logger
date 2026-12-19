@@ -6,6 +6,8 @@ import { VISIBLE_TIMEOUT_MS, frame, pageVisible, runningAnimations, waitVisible 
 
 /** How long t.never checks that something does not happen, when the step gives no time. */
 export const NEVER_MS = 1500;
+/** A step's reset (t.reset) failed: classified as one fault, then blocked steps. */
+class ResetError extends Error {}
 const HIDDEN = "the Foundry page was hidden during this step (a hidden page draws nothing): keep the Foundry tab in front";
 
 /** Everything a suite gets: steps, checks, and a sandbox it does not have to clean up. */
@@ -44,6 +46,9 @@ export class TestContext {
     this.homes = new Map();
     /** Counts the times the page went out of view; the runner gives each run its own (gate.mjs). */
     this.hidden = { count: 0, stop() {} };
+    /** Resets run before every step (t.beforeEach), and the reset failure that is blocking steps now, if any. */
+    this.resets = [];
+    this.resetFailed = null;
     /** How long a step waits for a hidden page to come back before it is recorded as not run. */
     this.visibleTimeout = VISIBLE_TIMEOUT_MS;
   }
@@ -168,16 +173,57 @@ export class TestContext {
       return;
     }
     if (wasHidden) globalThis.ui?.notifications?.info?.("usedtp self-test: the Foundry page is back in view, the run goes on.");
+    // The suite's own reset before each step (1.17.2). If it fails, that step is the one fault and every step after it
+    // is blocked (not run), until the reset works again: one stuck window must not read as 100 failures.
+    if (this.resets.length) {
+      try {
+        for (const reset of this.resets) await withTimeout(Promise.resolve().then(reset), STEP_TIMEOUT_MS, "the reset timed out");
+        this.resetFailed = null;
+      } catch (err) {
+        this.resetFault(name, feature, err, 0);
+        return;
+      }
+    }
     const hiddenBefore = this.hidden.count;
     const start = Date.now();
     try {
       await withTimeout(Promise.resolve().then(fn), STEP_TIMEOUT_MS, "step timed out");
       this.steps.push({ name, feature, pass: true, ms: Date.now() - start });
     } catch (err) {
-      if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
+      if (err instanceof ResetError) this.resetFault(name, feature, err, Date.now() - start);
+      else if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
       else if (this.hidden.count !== hiddenBefore || !pageVisible()) {
         this.steps.push({ name, feature, pass: null, notRun: `${HIDDEN}; it failed with: ${err?.message ?? err}`, hidden: true, ms: Date.now() - start });
       } else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
+    }
+  }
+
+  /**
+   * Run `fn` before every step from now on, to put the suite back to a known state (close a window, end planning).
+   * A reset that fails makes that step fail once and blocks the steps after it until it works again (1.17.2).
+   */
+  beforeEach(fn) {
+    if (typeof fn !== "function") throw new AssertionError("t.beforeEach needs a function");
+    this.resets.push(fn);
+  }
+
+  /**
+   * Inside a step: put the suite back to a known state (a step helper's own clean-up). If `fn` fails, the step is
+   * the one fault, and later steps whose reset fails the same way are blocked, not failed (1.17.2).
+   */
+  async reset(fn) {
+    try { await fn(); } catch (err) { throw new ResetError(err?.message ?? String(err), { cause: err }); }
+    this.resetFailed = null;
+  }
+
+  /** A reset failed: the first time it is the step's failure, after that each step is blocked until a reset works. */
+  resetFault(name, feature, err, ms) {
+    const why = `the reset before the step failed: ${err?.message ?? err}`;
+    if (this.resetFailed) {
+      this.steps.push({ name, feature, pass: null, notRun: `blocked: ${this.resetFailed.why} (first at "${this.resetFailed.name}")`, blocked: true, ms });
+    } else {
+      this.resetFailed = { name, why };
+      this.steps.push({ name, feature, pass: false, ms, error: why, stack: err?.stack });
     }
   }
 
