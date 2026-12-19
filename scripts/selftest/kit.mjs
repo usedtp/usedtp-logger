@@ -2,7 +2,7 @@ import { AssertionError, DICE_ENTRY_OVERRIDES, FLAG_SCOPE, FOLDER, NotRunError, 
 import { saveParts } from "./results.mjs";
 import { forget, remember } from "./recover.mjs";
 import { isItem2014, isPack2014, nameMatches, packs2024 } from "../rules2024.mjs";
-import { VISIBLE_TIMEOUT_MS, frame, pageVisible, runningAnimations, waitVisible } from "./gate.mjs";
+import { VISIBLE_TIMEOUT_MS, frame, pageVisible, runningAnimations, visibleTimeLimit, waitVisible } from "./gate.mjs";
 
 /** How long t.never checks that something does not happen, when the step gives no time. */
 export const NEVER_MS = 1500;
@@ -51,6 +51,8 @@ export class TestContext {
     this.resetFailed = null;
     /** How long a step waits for a hidden page to come back before it is recorded as not run. */
     this.visibleTimeout = VISIBLE_TIMEOUT_MS;
+    /** A step's limit, counted in time with the page in view (1.17.4). */
+    this.stepTimeout = STEP_TIMEOUT_MS;
   }
 
   /** One feature of a suite. Steps outside any feature are setup and always run. A feature not in `only` is skipped whole. */
@@ -166,11 +168,25 @@ export class TestContext {
     if (!this.wanted(name)) return;
     this.current = name;
     const feature = this.inFeature;
+    // A step cut short by the page going out of view runs once more when it is back (1.17.4). Until 1.17.3 the run
+    // only paused between steps: a step running when the page went hidden kept its wall-clock limit, timed out under
+    // the browser's slowed timers and was recorded as not run (live run of 2026-12-19: 5 Flight Plan steps).
+    for (let attempt = 1; ; attempt++) {
+      const outcome = await this.attempt(name, feature, fn);
+      if (outcome !== "hidden") return;
+      if (attempt >= 2) return;
+      this.steps.pop();
+      globalThis.ui?.notifications?.info?.(`usedtp self-test: the Foundry page went out of view during "${name}"; it runs again now that the page is back.`);
+    }
+  }
+
+  /** One try of a step: records it and says "hidden" when the page going out of view cut it short. */
+  async attempt(name, feature, fn) {
     // A hidden page draws no frames: a step started or failed while hidden proves nothing (1.17.0).
     const wasHidden = !pageVisible();
     if (!(await waitVisible({ timeout: this.visibleTimeout }))) {
       this.steps.push({ name, feature, pass: null, notRun: HIDDEN, hidden: true, ms: 0 });
-      return;
+      return "never";
     }
     if (wasHidden) globalThis.ui?.notifications?.info?.("usedtp self-test: the Foundry page is back in view, the run goes on.");
     // The suite's own reset before each step (1.17.2). If it fails, that step is the one fault and every step after it
@@ -181,20 +197,24 @@ export class TestContext {
         this.resetFailed = null;
       } catch (err) {
         this.resetFault(name, feature, err, 0);
-        return;
+        return "reset";
       }
     }
     const hiddenBefore = this.hidden.count;
     const start = Date.now();
     try {
-      await withTimeout(Promise.resolve().then(fn), STEP_TIMEOUT_MS, "step timed out");
+      // The step's limit counts only time with the page in view (1.17.4), as the suite's does (1.17.1).
+      await visibleTimeLimit(Promise.resolve().then(fn), this.stepTimeout, "step timed out", { tick: Math.min(1000, this.stepTimeout) });
       this.steps.push({ name, feature, pass: true, ms: Date.now() - start });
+      return "pass";
     } catch (err) {
       if (err instanceof ResetError) this.resetFault(name, feature, err, Date.now() - start);
       else if (err instanceof NotRunError) this.steps.push({ name, feature, pass: null, notRun: err.message, ms: Date.now() - start });
       else if (this.hidden.count !== hiddenBefore || !pageVisible()) {
         this.steps.push({ name, feature, pass: null, notRun: `${HIDDEN}; it failed with: ${err?.message ?? err}`, hidden: true, ms: Date.now() - start });
+        return "hidden";
       } else this.steps.push({ name, feature, pass: false, ms: Date.now() - start, error: err?.message ?? String(err), stack: err?.stack });
+      return "done";
     }
   }
 

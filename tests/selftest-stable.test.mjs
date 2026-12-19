@@ -110,6 +110,7 @@ test("a step that fails while the page was hidden is recorded as not run, not as
     const t = kit();
     const { watchHidden } = await import("../scripts/selftest/gate.mjs");
     t.hidden = watchHidden();
+    // Hidden on both tries (1.17.4 runs a step cut short by a hidden page once more).
     await t.step("hidden midway", async () => { d.set("hidden"); d.set("visible"); throw new Error("no frame drawn"); });
     await t.step("visible failure", async () => { throw new Error("real bug"); });
     t.visibleTimeout = 20;
@@ -412,4 +413,47 @@ test("a FLAKY line says why the run that skipped the step did not run it", () =>
     run({ name: "guarded", pass: true }), run({ name: "guarded", pass: true })
   ]);
   assert.match(out[0].note, /passed 2 of 3 runs \(not run, pass, pass\); not run: world time not advanced, it would end: the clock would pass sunset/);
+});
+
+// 1.17.4: live run of 2026-12-19, 5 Flight Plan steps "not run: the page was hidden ... step timed out". The run paused
+// only between steps; a step running when the page went out of view timed out on its wall-clock limit.
+test("a step cut short by the page going out of view runs once more when the page is back, and its result counts", async () => {
+  const d = page();
+  const notes = [];
+  const realUi = globalThis.ui;
+  globalThis.ui = { ...realUi, notifications: { ...realUi?.notifications, info: m => notes.push(m) } };
+  try {
+    const t = kit();
+    const { watchHidden } = await import("../scripts/selftest/gate.mjs");
+    t.hidden = watchHidden();
+    let tries = 0, resets = 0;
+    t.beforeEach(() => { resets++; });
+    await t.step("cut short once", async () => {
+      tries++;
+      if (tries === 1) { d.set("hidden"); setTimeout(() => d.set("visible"), 20); throw new Error("step timed out"); }
+      t.ok(true);
+    });
+    t.hidden.stop();
+    assert.equal(tries, 2, "run again");
+    assert.equal(resets, 2, "the reset runs before the second try too");
+    assert.deepEqual(t.steps.map(s => [s.name, s.pass]), [["cut short once", true]], "one result, the second try's");
+    assert.match(notes.join(" "), /went out of view during "cut short once"; it runs again/);
+  } finally { globalThis.ui = realUi; delete globalThis.document; }
+});
+
+test("a step's time limit counts only time with the page in view", async () => {
+  const d = page();
+  try {
+    const t = kit();
+    t.stepTimeout = 50;
+    await t.step("long while hidden", async () => {
+      d.set("hidden");
+      await new Promise(r => setTimeout(r, 150));
+      d.set("visible");
+      t.ok(true);
+    });
+    await t.step("long while in view", async () => { await new Promise(r => setTimeout(r, 150)); });
+    assert.deepEqual(t.steps.map(s => [s.name, s.pass]), [["long while hidden", true], ["long while in view", false]], JSON.stringify(t.steps));
+    assert.match(t.steps[1].error, /step timed out/);
+  } finally { delete globalThis.document; }
 });
