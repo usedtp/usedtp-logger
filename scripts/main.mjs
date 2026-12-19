@@ -4,6 +4,7 @@ import * as selfTest from "./selftest.mjs";
 import { registerGMRequest, requestGM } from "./gm-request.mjs";
 import * as digest from "./digest.mjs";
 import { isPack2014, isPack2024, packs2024 } from "./rules2024.mjs";
+import { swap2014 } from "./swap2014.mjs";
 
 const { MODULE_ID } = core;
 
@@ -18,6 +19,7 @@ const { MODULE_ID } = core;
  *   UsedtpLogger.gm.register("my-module", "name", { validate, handler }); // GM side, in init
  *   UsedtpLogger.digest();   // GM: whisper the session digest card now (errors, warnings, reports per module)
  *   const r = await UsedtpLogger.gm.request("my-module", "name", data);   // { ok, value } or { ok: false, reason }
+ *   UsedtpLogger.swap2014();   // GM: swap 2014 items on player characters for their 2024 version, after a confirm
  */
 const api = {
   register: core.register,
@@ -31,6 +33,7 @@ const api = {
   gm: { register: registerGMRequest, request: requestGM },
   /** The 2024 rules are the rule set: which dnd5e compendiums are 2024 content (rules2024.mjs). */
   rules2024: { isPack2014, isPack2024, packs: (documentName = null) => packs2024(game.packs, documentName) },
+  swap2014: (options = {}) => swap2014(options),
   selfTest: {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),

@@ -47,6 +47,9 @@ Uncaught errors whose stack points into a registered module's folder are logged 
 Modules use the shipped adapter, `templates/diag.mjs`, copied as `scripts/diag.mjs` (see MIGRATION.md).
 The same module, level and message more than 10 times a minute is written once more after the minute with a count (`repeated`); reports are never dropped.
 
+## Swap 2014 items for their 2024 version (1.17.3)
+`UsedtpLogger.swap2014()` in a GM macro: for every item on a player character that dnd5e marks as made for the 2014 rules, it finds the item of the same name and type in dnd5e's 2024 compendiums (never a 2014 one), whispers the list, and asks before changing anything. On yes it copies each old item to the Items folder "usedtp 2014 backups", adds the 2024 item with prepared, equipped, attuned and quantity kept, then removes the old one. An item with no single 2024 match is listed and left alone. To undo one, drag its copy from that folder onto the sheet and delete the 2024 one.
+
 ## GM requests (a player asks the GM to act)
 Use this instead of a module socket whenever the GM does something for a player. A socket message names no sender in Foundry v14, so the GM cannot tell who asked. A query does.
 ```js
@@ -82,6 +85,7 @@ Each usedtp module can register live tests. When a module's version changes, the
 - `UsedtpLogger.selfTest.isSandbox(doc)`: true for a scene or actor in the self-test folder, and for a token, item, effect, combat or card on or about one. Use it to leave sandbox scenes alone instead of checking the folder name.
 - Turn it off with the setting "Run self-tests after updates". Run all suites now from a macro: `UsedtpLogger.selfTest.run({ force: true })`.
 - Stability check: `UsedtpLogger.selfTest.run({ force: true, repeat: 3 })` runs each suite 3 times back to back (at most 5). Add `modules: ["<module id>"]` to run only those. A step whose result is not the same every time is flaky: the whisper lists it in bold as FLAKY with each run's result, and it counts as failed until it is fixed.
+- One whisper to read (1.17.3): the last whisper repeats, for every module not run this time, its saved result with its failure and not-run lines. Modules with a failure come first. A FLAKY line says why a run did not run the step.
 - Run conditions (1.17.0): no run starts until Foundry has loaded and its page is in view; if that does not happen within 2 minutes the run is skipped and runs again on the next load. During a run the screen is kept on (the browser's wake lock), so the Mac does not sleep. A step that fails while the page was hidden is recorded as not run, with the reason, because a hidden page draws nothing. While the page is hidden the run pauses between steps and goes on when it is back (1.17.1). Each suite is stopped after 30 minutes with the page in view. The whisper always comes, even when a suite errors.
 
 For module code:

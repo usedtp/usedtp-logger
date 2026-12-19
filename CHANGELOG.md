@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.3
+- One whisper to paste: the last self-test whisper now repeats, for every module not run this time, its saved result with its failure and not-run lines. Modules with a failure are listed first, so the other modules' lines never push a failure out of sight. A result saved by an older version shows its counts only until that module runs again.
+- A FLAKY line now says why a run did not run the step (seen live on 2026-12-19: a Flight Plan step skipped one of 3 runs with no reason shown).
+- New: `UsedtpLogger.swap2014()` swaps items made for the 2014 rules on player characters for their 2024 version from dnd5e's 2024 compendiums, after a whispered list and a confirm. Prepared, equipped, attuned and quantity are kept; each old item is copied to the Items folder "usedtp 2014 backups" first. Items with no 2024 match are listed and left alone.
+
 ## 1.17.2
 - One stuck window no longer reads as 100 failures. In the live 3-run of 2026-12-18, Flight Plan's second run failed 101 steps with the same "planner closed" error: one step left the planner open and every later step failed on its own clean-up. Now a step's clean-up goes through `t.reset(fn)` (or `t.beforeEach(fn)` for every step): the first failed clean-up is the one fault, the steps after it are blocked (not run) until a clean-up works again, and the whisper shows one BLOCKED line with the count. Blocked steps are not counted as flaky.
 
