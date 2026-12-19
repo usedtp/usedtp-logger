@@ -200,9 +200,11 @@ export function flakySteps(runs) {
     if (new Set(results.filter(x => x !== "hidden" && x !== "blocked")).size <= 1) continue;
     const first = found.find(Boolean);
     const error = found.find(s => s?.pass === false)?.error ?? null;
+    // Why a run did not run it, so a guard that skipped one run can be told from a race (1.17.3).
+    const skipped = found.find(s => s && s.pass == null && !s.hidden && !s.blocked)?.notRun ?? null;
     const passes = results.filter(x => x === "pass").length;
     out.push({ id, name: first.name, feature: first.feature ?? null, results,
-      note: `passed ${passes} of ${runs.length} runs (${results.join(", ")})${error ? `; failure: ${error}` : ""}` });
+      note: `passed ${passes} of ${runs.length} runs (${results.join(", ")})${error ? `; failure: ${error}` : ""}${skipped ? `; not run: ${skipped}` : ""}` });
   }
   return out;
 }
@@ -252,7 +254,8 @@ export async function runPending({ force = false, repeat = 1, modules = null } =
       if (r.crashed) continue;
       // A skipped suite is not marked as tested, so it runs again on the next load.
       if (!r.skipped) {
-        state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed, notRun: r.notRun };
+        // The failure and not-run lines are kept too, so a later whisper repeats them and one paste is enough (1.17.3).
+        state[id] = { version: r.version, at: r.at, passed: r.passed, failed: r.failed, notRun: r.notRun, details: details(r) };
         await game.settings.set(MODULE_ID, "selfTestState", state);
       }
     }
@@ -315,6 +318,30 @@ export async function whisperShort(results, err = null) {
 }
 
 export const counts = r => `${r.passed} passed / ${r.failed} failed / ${r.notRun ?? 0} not run`;
+
+/**
+ * What the whisper lists under a module, as plain text: flaky steps and failures (at most WHISPER_MAX_ROWS, with how
+ * many more) and the steps that did not run. Saved with the module's state, so a later whisper can repeat it (1.17.3).
+ */
+export function details(r) {
+  const flakyIds = new Set((r.flaky ?? []).map(f => f.id));
+  const all = [
+    ...(r.flaky ?? []).map(f => ({ flaky: true, name: f.name, text: cut(f.note) })),
+    ...(r.steps ?? []).filter(s => s.pass === false && !flakyIds.has(stepId(s))).map(s => ({ name: s.name, text: cut(s.error) }))
+  ];
+  // Not-run steps are kept whole (up to 100), so notRunList groups the blocked ones and counts the rest as it does live.
+  const notRunSteps = (r.notRunSteps ?? []).slice(0, 100).map(s => ({ name: s.name, reason: cut(s.reason), ...(s.blocked ? { blocked: true } : {}) }));
+  return { failures: all.slice(0, WHISPER_MAX_ROWS), more: Math.max(0, all.length - WHISPER_MAX_ROWS), notRunSteps };
+}
+
+/** The rows under a module's line, from details(). */
+function detailRows(d, moduleId) {
+  if (!d) return "";
+  const fails = (d.failures ?? []).map(f => `<li>${f.flaky ? "<b>FLAKY</b> " : ""}${esc(f.name)}: ${esc(f.text)}</li>`).join("");
+  const more = d.more ? `<li>and ${d.more} more (see Data/${RESULT_DIR}/${esc(moduleId)}-latest.json)</li>` : "";
+  return fails + more + notRunList(d);
+}
+
 /** Each step that did not run, with why. */
 export const notRunList = r => {
   const list = r.notRunSteps ?? [];
@@ -343,23 +370,25 @@ export function unregistered() {
 export async function whisperSummary(results, { tested = [], missing = [] } = {}) {
   const ran = results.map(r => {
     const status = r.skipped ? `skipped (${esc(r.skipped)})` : r.failed ? `<b>${counts(r)}</b>` : counts(r);
-    const flakyIds = new Set((r.flaky ?? []).map(f => f.id));
-    const all = [
-      ...(r.flaky ?? []).map(f => `<li><b>FLAKY</b> ${esc(f.name)}: ${esc(cut(f.note))}</li>`),
-      ...r.steps.filter(s => s.pass === false && !flakyIds.has(stepId(s))).map(s => `<li>${esc(s.name)}: ${esc(cut(s.error))}</li>`)
-    ];
-    const more = all.length > WHISPER_MAX_ROWS ? `<li>and ${all.length - WHISPER_MAX_ROWS} more (see Data/${RESULT_DIR}/${esc(r.moduleId)}-latest.json)</li>` : "";
-    const rows = all.slice(0, WHISPER_MAX_ROWS).join("") + more + notRunList(r);
+    const rows = detailRows(details(r), r.moduleId);
     const runs = r.repeat ? ` (run ${r.repeat} times: ${r.runs.map(x => `${x.passed}/${x.failed}`).join(", ")} passed/failed)` : "";
-    return `<li>${esc(r.title)} ${esc(r.version)}: ${status}${runs}${rows ? `<ul>${rows}</ul>` : ""}</li>`;
-  }).join("");
+    return { bad: !!r.failed, html: `<li>${esc(r.title)} ${esc(r.version)}: ${status}${runs}${rows ? `<ul>${rows}</ul>` : ""}</li>` };
+  });
   const title = id => suites.get(id)?.title ?? game.modules?.get(id)?.title ?? id;
-  const already = tested.map(r => `<li>${esc(title(r.moduleId))} ${esc(r.version ?? "?")}: already tested at this version (${
-    r.failed ? `<b>${counts(r)}</b>` : counts(r)}), not run again</li>`).join("");
-  const none = missing.map(m => `<li><b>${esc(m.title)} ${esc(m.version)}: no self-test registered this load</b> (its ready hook failed or it has none; see its log)</li>`).join("");
+  // A module not run now repeats its last result with its failure and not-run lines, so the last whisper is the only
+  // one to read (1.17.3). A state saved before 1.17.3 has counts only.
+  const already = tested.map(r => {
+    const rows = detailRows(r.details, r.moduleId);
+    return { bad: !!r.failed, html: `<li>${esc(title(r.moduleId))} ${esc(r.version ?? "?")}: already tested at this version (${
+      r.failed ? `<b>${counts(r)}</b>` : counts(r)}), not run again${rows ? `<ul>${rows}</ul>` : ""}</li>` };
+  });
+  const none = missing.map(m => ({ bad: true, html: `<li><b>${esc(m.title)} ${esc(m.version)}: no self-test registered this load</b> (its ready hook failed or it has none; see its log)</li>` }));
+  // Modules with a failure come first, so the other modules' lines never push a failure out of sight.
+  const lines = [...ran, ...already, ...none];
+  const ordered = [...lines.filter(l => l.bad), ...lines.filter(l => !l.bad)].map(l => l.html).join("");
   try {
     await ChatMessage.implementation.create({
-      content: `<b>usedtp self-test</b><ul>${ran}${already}${none}</ul>`,
+      content: `<b>usedtp self-test</b><ul>${ordered}</ul>`,
       whisper: game.users.filter(u => u.isGM).map(u => u.id),
       speaker: { alias: "usedtp self-test" }
     });

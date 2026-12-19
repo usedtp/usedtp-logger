@@ -389,3 +389,27 @@ test("t.reset inside a step: a failed reset is one fault, later failed resets ar
   assert.equal(t.steps[2].blocked, true);
   assert.match(t.steps[4].error, /bug/, "a step's own failure is still a failure");
 });
+
+// 1.17.3: Mick pastes one whisper, the last. It repeats each module's saved failure and not-run lines, failing modules first.
+test("the last whisper repeats other modules' saved failure and not-run lines, and lists failing modules first", async () => {
+  selfTest.register("mod-saved-bad", async t => {
+    await t.step("broken step", async () => t.ok(false, "the saved failure text"));
+    await t.step("guarded step", async () => t.notRun("the saved not-run reason"));
+  });
+  selfTest.register("mod-saved-good", async t => { await t.step("ok", async () => t.ok(true)); });
+  await selfTest.runPending({ force: true, modules: ["mod-saved-bad"] });
+  await selfTest.runPending({ force: true, modules: ["mod-saved-good"] });
+  const text = whispers.at(-1).content;
+  assert.match(text, /mod-saved-bad 1\.0\.0: already tested at this version \(<b>0 passed \/ 1 failed \/ 1 not run<\/b>\), not run again<ul><li>broken step: the saved failure text/, text);
+  assert.match(text, /NOT RUN<\/b> guarded step: the saved not-run reason/, text);
+  assert.ok(text.indexOf("mod-saved-bad") < text.indexOf("mod-saved-good"), `the failing module comes first: ${text}`);
+});
+
+test("a FLAKY line says why the run that skipped the step did not run it", () => {
+  const run = (...steps) => ({ steps });
+  const out = flakySteps([
+    run({ name: "guarded", pass: null, notRun: "world time not advanced, it would end: the clock would pass sunset" }),
+    run({ name: "guarded", pass: true }), run({ name: "guarded", pass: true })
+  ]);
+  assert.match(out[0].note, /passed 2 of 3 runs \(not run, pass, pass\); not run: world time not advanced, it would end: the clock would pass sunset/);
+});
