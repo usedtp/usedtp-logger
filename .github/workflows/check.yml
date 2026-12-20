@@ -14,8 +14,11 @@ on:
         description: Commit of usedtp/usedtp-logger whose ci/ scripts to use.
         type: string
         default: main
+# actions: read lets the break check time itself against this repo's earlier check jobs and lets "check" read the
+# breaks job's result. A calling repo must grant it too.
 permissions:
   contents: read
+  actions: read
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -45,6 +48,8 @@ jobs:
         run: node "$CI_DIR/ci/check.mjs" --only rules2024
       - name: Live steps use the test kit (no fixed waits, new steps in the list form)
         run: node "$CI_DIR/ci/check.mjs" --only livesteps
+      - name: Test quality counts only go down (hand-built data, own fakes, source reads, no checks, waits)
+        run: node "$CI_DIR/ci/check.mjs" --only testquality
       - name: Install test dependencies
         run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
       - name: Tests
@@ -54,3 +59,37 @@ jobs:
       # Only in a repo that commits coverage-baseline.json; reads what the Tests step wrote.
       - name: Coverage floor
         run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only coverage
+      # The breaks job runs beside this one and stops when its time is up, so it has normally finished by now.
+      - name: Break check and fix check (result of the breaks job)
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$CI_DIR/ci/breakcheck.mjs" --wait-job breaks
+  # Breaks the pull request's changed lines on purpose; 9 in 10 must make a test fail. A fix line in the CHANGELOG
+  # needs a test that fails on the code before the fix. See ci/breakcheck.mjs.
+  breaks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Get shared CI scripts
+        if: github.repository != 'usedtp/usedtp-logger'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: usedtp/usedtp-logger
+          ref: ${{ inputs.ci-ref }}
+          path: .usedtp-ci
+      - name: Point at CI scripts
+        run: echo "CI_DIR=${{ github.repository == 'usedtp/usedtp-logger' && '.' || '.usedtp-ci' }}" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install test dependencies
+        run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
+      - name: Break check and fix check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node "$CI_DIR/ci/breakcheck.mjs"

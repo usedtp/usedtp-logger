@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.18.0
+- CI: new "breaks" job beside "check". It breaks up to 20 of a pull request's changed lines in scripts/ on purpose, one at a time, and reruns only the test files that load that script. 9 in 10 of the breaks must make a test fail. It stops when its time is up, the median time of the repo's last successful check jobs, so no merge waits longer. On Flight Plan's real pull request that added the creatures panel, 5 of 20 breaks were caught: it would have been stopped. "check" waits for its result.
+- CI: when a pull request's CHANGELOG adds a fix line, the tests it adds or changes must fail on the code before the fix and pass after it.
+- CI: new step "testquality". Counts of hand-built dnd5e data in tests, a test file's own fakes of Foundry, tests reading module source, tests with no check, real waits in tests and `setTimeout` in module code may only go down from `test-quality-baseline.json`.
+- A repo that calls the shared check must add `actions: read` to its workflow permissions.
+
 ## 1.17.5
 - Fix: `UsedtpLogger.swap2014()` stopped with "Cannot use 'in' operator to search for 'rules' in 1" in a real world, before it listed or changed anything. It asked Foundry for each 2024 compendium's index with an extra field; it now uses the index Foundry already holds and reads each item's source rules only where they are an object. A compendium that cannot be read is listed in the plan instead of stopping the swap.
 - The world check "no item made for the 2014 rules on a player character" now also says what `UsedtpLogger.swap2014()` would do, worked out on the world's real compendiums without changing anything, so the self-test whisper shows the swap works before the GM runs it.

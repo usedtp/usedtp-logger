@@ -1,5 +1,6 @@
 // Runs what CI runs (.github/workflows/check.yml), in a usedtp module repo, and prints only problems.
-//   npm run check                      all steps: syntax, lint, rules2024, livesteps, tests, module, coverage
+//   npm run check                      all steps: syntax, lint, rules2024, livesteps, testquality, tests, module, coverage
+//                                      (testquality: test fault counts only go down; see ci/test-quality.mjs)
 //                                      (livesteps: live self-test steps use the kit, no fixed waits; see ci/live-steps.mjs)
 //                                      (rules2024: nothing can pick up dnd5e 2014 content; see ci/rules-2014.mjs)
 //                                      (coverage only in a repo with coverage-baseline.json; see ci/coverage.mjs)
@@ -15,10 +16,11 @@ import { fileURLToPath } from "node:url";
 import { BASELINE, coverage as coverageCheck } from "./coverage.mjs";
 import { find2014 } from "./rules-2014.mjs";
 import { liveSteps as liveStepsCheck } from "./live-steps.mjs";
+import { testQuality as testQualityCheck, BASELINE_FILE as QUALITY_FILE } from "./test-quality.mjs";
 
 /** Lint tool versions. CI and local runs both install exactly these. */
 export const LINT_PACKAGES = ["eslint@9.39.1", "@eslint/js@9.39.1", "globals@17.15.0"];
-export const STEPS = ["syntax", "lint", "rules2024", "livesteps", "tests", "module", "coverage"];
+export const STEPS = ["syntax", "lint", "rules2024", "livesteps", "testquality", "tests", "module", "coverage"];
 const CI_DIR = fileURLToPath(new URL(".", import.meta.url));
 const SOURCE_DIRS = ["scripts", "tests", "test-support", "ci"];
 const LINT_DIRS = ["scripts", "tests"];
@@ -129,7 +131,13 @@ function livesteps(dir) {
   return { ok: r.ok, out: r.problems.join("\n") };
 }
 
-const RUN = { syntax, lint, rules2024, livesteps, tests, module, coverage };
+/** Test quality counts may only go down from test-quality-baseline.json (ci/test-quality.mjs). */
+function testquality(dir) {
+  const r = testQualityCheck(dir);
+  return { ok: r.ok, out: r.problems.join("\n"), ...(r.skipped ? { skipped: true } : {}) };
+}
+
+const RUN = { syntax, lint, rules2024, livesteps, testquality, tests, module, coverage };
 
 /** Runs the steps and returns [{ step, ok, out }]. */
 export function check(dir, steps = STEPS) {
@@ -145,6 +153,6 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const results = check(dir, only ? [only] : STEPS);
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`FAIL ${r.step}\n${r.out.split("\n").map(l => `  ${l}`).join("\n")}`);
-  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? " (off: no coverage-baseline.json)" : "")).join(", ")}`);
+  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? ` (off: no ${r.step === "testquality" ? QUALITY_FILE : "coverage-baseline.json"})` : "")).join(", ")}`);
   process.exit(failed.length ? 1 : 0);
 }

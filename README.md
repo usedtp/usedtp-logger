@@ -112,6 +112,10 @@ UsedtpLogger.selfTest.register("my-module", async t => {
 6. `never`: `[[results => condition, "what must not happen", ms?], ...]` checked the whole time for ms (1.5 s by default).
 
 CI step "livesteps" (`ci/live-steps.mjs`) holds this in place for scripts/selftest*.mjs, scripts/scenarios*.mjs and *-suite.mjs: no `setTimeout`, `pause()` or `sleep()`, and the number of steps written the old way (`t.step` or a helper around it) may only go down from `live-steps-baseline.json`. Start a new step from the closest one that passes: `node node_modules/usedtp-logger/ci/live-steps.mjs --like "<words of the new step>"`. After moving old steps to `t.check`, lower the baseline with `--write`.
+
+CI also breaks a pull request's changed lines on purpose (`ci/breakcheck.mjs`, the "breaks" job beside "check"): up to 20 changed lines in scripts/ are broken one at a time and only the test files that load that script run again. 9 in 10 of the breaks must make a test fail. It stops when its time is up (the median time of the repo's last successful check jobs), so no merge waits longer. When the CHANGELOG adds a fix line, the tests the pull request adds or changes must fail on the code before the fix. "check" waits for the breaks job and passes or fails with it; a calling repo's workflow needs `actions: read`. Run it locally: `node node_modules/usedtp-logger/ci/breakcheck.mjs --budget 30`.
+
+CI step "testquality" (`ci/test-quality.mjs`) counts test faults that let bugs through and lets each count only go down from `test-quality-baseline.json`: hand-built dnd5e data (`system: {`), a test file's own fake of Foundry globals, tests reading scripts/ source, tests with no check, real waits over 50 ms, and `setTimeout` in module code. Lower the baseline with `node node_modules/usedtp-logger/ci/test-quality.mjs --write`.
 Helpers: `check`, `step` (old form), `ok`, `equal`, `skip`, `until` (`waitFor` is deprecated: it calls `until`), `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
 
 Shared test kit (1.2.0). Use these instead of writing your own copy in each test file:
