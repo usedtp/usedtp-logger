@@ -17,10 +17,11 @@ import { BASELINE, coverage as coverageCheck } from "./coverage.mjs";
 import { find2014 } from "./rules-2014.mjs";
 import { liveSteps as liveStepsCheck } from "./live-steps.mjs";
 import { testQuality as testQualityCheck, BASELINE_FILE as QUALITY_FILE } from "./test-quality.mjs";
+import { validate as validateImprovements, FILE as IMPROVEMENTS_FILE } from "./improvements.mjs";
 
 /** Lint tool versions. CI and local runs both install exactly these. */
 export const LINT_PACKAGES = ["eslint@9.39.1", "@eslint/js@9.39.1", "globals@17.15.0"];
-export const STEPS = ["syntax", "lint", "rules2024", "livesteps", "testquality", "tests", "module", "coverage"];
+export const STEPS = ["syntax", "lint", "rules2024", "livesteps", "testquality", "improvements", "tests", "module", "coverage"];
 const CI_DIR = fileURLToPath(new URL(".", import.meta.url));
 const SOURCE_DIRS = ["scripts", "tests", "test-support", "ci"];
 const LINT_DIRS = ["scripts", "tests"];
@@ -137,7 +138,17 @@ function testquality(dir) {
   return { ok: r.ok, out: r.problems.join("\n"), ...(r.skipped ? { skipped: true } : {}) };
 }
 
-const RUN = { syntax, lint, rules2024, livesteps, testquality, tests, module, coverage };
+/** improvements.json (usedtp-logger only): valid, and at most 5 process changes open (ci/improvements.mjs). */
+function improvements(dir) {
+  const path = join(dir, IMPROVEMENTS_FILE);
+  if (!existsSync(path)) return { ok: true, out: "", skipped: true };
+  let data;
+  try { data = JSON.parse(readFileSync(path, "utf8")); } catch (e) { return { ok: false, out: `${IMPROVEMENTS_FILE}: ${e.message}` }; }
+  const bad = validateImprovements(data);
+  return { ok: !bad.length, out: bad.join("\n") };
+}
+
+const RUN = { syntax, lint, rules2024, livesteps, testquality, improvements, tests, module, coverage };
 
 /** Runs the steps and returns [{ step, ok, out }]. */
 export function check(dir, steps = STEPS) {
@@ -153,6 +164,6 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const results = check(dir, only ? [only] : STEPS);
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`FAIL ${r.step}\n${r.out.split("\n").map(l => `  ${l}`).join("\n")}`);
-  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? ` (off: no ${r.step === "testquality" ? QUALITY_FILE : "coverage-baseline.json"})` : "")).join(", ")}`);
+  console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? ` (off: no ${{ testquality: QUALITY_FILE, improvements: IMPROVEMENTS_FILE }[r.step] ?? "coverage-baseline.json"})` : "")).join(", ")}`);
   process.exit(failed.length ? 1 : 0);
 }

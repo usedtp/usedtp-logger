@@ -1,0 +1,27 @@
+# Weekly: judges each process change in improvements.json once its 2 weeks are up, from the module repos' public
+# changelogs, releases and test-quality baselines. A change that missed its target gets a revert pull request; one
+# more pull request records the results. Pull requests opened by this job start their checks only when someone
+# pushes to them (GitHub does not run workflows for pull requests a workflow opens). Free on GitHub; nothing of yours.
+name: Weekly targets
+on:
+  schedule:
+    - cron: "23 8 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  judge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Judge due process changes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node ci/improvements.mjs --judge

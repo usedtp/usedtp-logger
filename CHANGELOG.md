@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.0
+- CI: every fix line a pull request adds to a CHANGELOG ends with "(why: ...)" naming why the build got it wrong: no test checked it, fixed elsewhere before, same fault in several modules, 2024 rule misread, 2014 rule used, hand-built test data, documentation not read, or written nowhere. The break check refuses a fix line without one.
+- CI: new nightly workflow (`.github/workflows/nightly.yml`, callable by each module). It breaks up to 200 lines changed in the last 4 weeks and keeps one issue, "Breaks no test caught (nightly)", listing the breaks no test noticed. A pull request that changes one of those files must catch the break of each listed line in it.
+- CI: new weekly workflow and `improvements.json`. Each change to these checks names what it should move, its value per week before, a target and a judging date 2 weeks on; at most 5 are open (CI step "improvements"). The weekly job measures each due change from the module repos' public changelogs, releases and test-quality baselines, opens a revert pull request for a miss, and records the results in one pull request. Its pull requests start their checks only when someone pushes to them.
+- The shared check now also asks for `issues: read`: a calling workflow lists `contents: read`, `actions: read` and `issues: read`.
+
 ## 1.18.0
 - CI: new "breaks" job beside "check". It breaks up to 20 of a pull request's changed lines in scripts/ on purpose, one at a time, and reruns only the test files that load that script. 9 in 10 of the breaks must make a test fail. It stops when its time is up, the median time of the repo's last successful check jobs, so no merge waits longer. On Flight Plan's real pull request that added the creatures panel, 5 of 20 breaks were caught: it would have been stopped. "check" waits for its result.
 - CI: when a pull request's CHANGELOG adds a fix line, the tests it adds or changes must fail on the code before the fix and pass after it.
