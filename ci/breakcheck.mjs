@@ -6,7 +6,11 @@
 // Fix check: when the pull request's CHANGELOG adds a fix line, the tests it adds or changes must fail on the code
 // before the fix and pass after it.
 //
+// Every fix line a pull request adds must end with "(why: <cause>)" from WHY.
+// Nightly (--nightly 200): breaks lines changed in the last 4 weeks and keeps one issue listing those no test caught;
+// a pull request that changes one of those files must catch the break of each listed line in it.
 // Use: node ci/breakcheck.mjs [--dir repo] [--base origin/main] [--budget seconds] [--max 20]
+//      node ci/breakcheck.mjs --nightly 200
 //      node ci/breakcheck.mjs --wait-job <name>   (in "check / check": wait for the breaks job and pass on its result)
 // In GitHub Actions the budget is the median time of the repo's last successful check jobs, less what has run.
 import { readFileSync, writeFileSync, existsSync, readdirSync, cpSync, rmSync, mkdtempSync, symlinkSync, appendFileSync } from "node:fs";
@@ -73,15 +77,55 @@ export function shuffle(items, seed) {
   return a;
 }
 
-/** Pass or fail for the breaks made: none made passes; otherwise at least NEED of them caught. */
+/** Pass or fail for the breaks made: none made passes; otherwise at least NEED caught, and every must-catch caught. */
 export function verdict(results) {
   const made = results.length, caught = results.filter(r => r.caught).length;
-  return { made, caught, ok: made === 0 || caught / made >= NEED };
+  const mustMissed = results.filter(r => r.must && !r.caught).length;
+  return { made, caught, mustMissed, ok: mustMissed === 0 && (made === 0 || caught / made >= NEED) };
 }
 
 /** True when the CHANGELOG diff adds a fix line under its top version. */
 export function addsFix(changelogDiff) {
   return changelogDiff.split("\n").some(l => /^\+\s*-\s*(\*\*)?(Fix|Fixed)\b/i.test(l));
+}
+
+/**
+ * Why the build got a fix wrong. Every fix line a pull request adds ends with "(why: <one of these>)", so the weekly
+ * job can count fixes by cause and judge each process change by the cause it was meant to remove.
+ */
+export const WHY = [
+  "no test checked it",
+  "fixed elsewhere before",
+  "same fault in several modules",
+  "2024 rule misread",
+  "2014 rule used",
+  "hand-built test data",
+  "documentation not read",
+  "written nowhere"
+];
+
+/** Added fix lines with no "(why: ...)" naming one of WHY. */
+export function untaggedFixes(changelogDiff) {
+  return changelogDiff.split("\n")
+    .filter(l => /^\+\s*-\s*(\*\*)?(Fix|Fixed)\b/i.test(l))
+    .filter(l => { const m = l.match(/\(why: ([^)]+)\)/i); return !m || !WHY.includes(m[1].trim().toLowerCase()); })
+    .map(l => l.slice(1).trim());
+}
+
+/** Title of the one issue the nightly job keeps up to date with breaks no test caught. */
+export const MISSED_TITLE = "Breaks no test caught (nightly)";
+
+/** The missed breaks listed in that issue's body: lines "- `file:line` `code`". */
+export function parseMissed(body) {
+  return [...String(body ?? "").matchAll(/^- `([^`:]+):(\d+)` `(.*)`$/gm)].map(m => ({ file: m[1], line: Number(m[2]), was: m[3] }));
+}
+
+/** The issue body for missed breaks. */
+export function missedBody(results) {
+  const missed = results.filter(r => !r.caught);
+  return ["Lines the nightly job broke on purpose that no test noticed. A pull request that changes one of these files",
+    "must add a test that catches the break of each listed line in it, or the break check fails.", "",
+    ...missed.map(r => `- \`${r.file}:${r.line}\` \`${r.was.trim().replace(/`/g, "'")}\``)].join("\n");
 }
 
 const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 64 << 20 });
@@ -105,7 +149,7 @@ function copyRepo(dir) {
   return to;
 }
 
-export async function breaks(dir, base, deadline, max, seed) {
+export async function breaks(dir, base, deadline, max, seed, must = []) {
   const diff = sh("git", ["diff", "-U0", `${base}...HEAD`, "--", "scripts"], dir);
   const tests = readdirSync(join(dir, "tests")).filter(f => f.endsWith(".test.mjs"))
     .map(f => ({ file: `tests/${f}`, text: readFileSync(join(dir, "tests", f), "utf8") }));
@@ -114,7 +158,16 @@ export async function breaks(dir, base, deadline, max, seed) {
     const broken = breakLine(src[c.line - 1] ?? "");
     return broken === null ? [] : [{ ...c, was: src[c.line - 1], broken }];
   });
-  const todo = shuffle(lines, seed).slice(0, max);
+  // Lines the nightly job found unchecked, in files this pull request changes, come first and must all be caught.
+  const changedFiles = new Set(changedLines(diff).map(l => l.file));
+  const forced = must.filter(m => changedFiles.has(m.file)).flatMap(m => {
+    const src = readFileSync(join(dir, m.file), "utf8").split("\n");
+    const i = src.findIndex(l => l.trim() === m.was.trim());
+    const broken = i < 0 ? null : breakLine(src[i]);
+    return broken === null ? [] : [{ file: m.file, line: i + 1, was: src[i], broken, must: true }];
+  });
+  const key = l => `${l.file}:${l.line}`, seen = new Set(forced.map(key));
+  const todo = [...forced, ...shuffle(lines.filter(l => !seen.has(key(l))), seed).slice(0, Math.max(0, max - forced.length))];
   const workers = Math.max(1, Math.min(availableParallelism(), todo.length));
   const copies = Array.from({ length: workers }, () => copyRepo(dir));
   const results = [];
@@ -142,7 +195,10 @@ export async function breaks(dir, base, deadline, max, seed) {
 }
 
 export async function fixCheck(dir, base) {
-  if (!addsFix(sh("git", ["diff", "-U0", `${base}...HEAD`, "--", "CHANGELOG.md"], dir))) return { applies: false };
+  const log = sh("git", ["diff", "-U0", `${base}...HEAD`, "--", "CHANGELOG.md"], dir);
+  if (!addsFix(log)) return { applies: false };
+  const untagged = untaggedFixes(log);
+  if (untagged.length) return { applies: true, ok: false, why: `fix lines must end with "(why: ...)" naming one of: ${WHY.join("; ")}. Missing on: ${untagged.join(" | ")}` };
   const changed = sh("git", ["diff", "--name-only", "--diff-filter=AM", `${base}...HEAD`, "--", "tests"], dir)
     .split("\n").filter(f => /^tests\/[^/]+\.test\.mjs$/.test(f));
   if (!changed.length) return { applies: true, ok: false, why: "the CHANGELOG has a fix line but no test file was added or changed" };
@@ -213,8 +269,40 @@ function arg(name, fallback) {
   return i > 0 ? process.argv[i + 1] : fallback;
 }
 
+async function missedIssue(repo) {
+  try {
+    const list = await api(`/repos/${repo}/issues?state=open&per_page=100`);
+    return list.find(i => i.title === MISSED_TITLE && !i.pull_request) ?? null;
+  } catch { return null; }
+}
+
+async function writeIssue(repo, issue, body) {
+  const method = issue ? "PATCH" : "POST";
+  const path = issue ? `/repos/${repo}/issues/${issue.number}` : `/repos/${repo}/issues`;
+  const r = await fetch(`https://api.github.com${path}`, {
+    method, headers: { authorization: `Bearer ${process.env.GITHUB_TOKEN}`, accept: "application/vnd.github+json" },
+    body: JSON.stringify(issue ? { body, state: body.includes("- `") ? "open" : "closed" } : { title: MISSED_TITLE, body })
+  });
+  if (!r.ok) throw new Error(`GitHub API ${path}: ${r.status}`);
+}
+
+/** Nightly: break lines changed in the last 4 weeks that pull requests did not reach, and keep the issue current. */
+async function nightly(dir, count) {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const since = sh("git", ["rev-list", "-1", "--before=28.days", "HEAD"], dir).trim() || sh("git", ["rev-list", "--max-parents=0", "HEAD"], dir).trim().split("\n")[0];
+  const { reachable, results } = await breaks(dir, since, Date.now() + 40 * 60 * 1000, count, new Date().toISOString().slice(0, 10));
+  const v = verdict(results);
+  console.log(`Nightly: ${v.caught} of ${v.made} breaks caught (${reachable} lines changed in 4 weeks could be broken).`);
+  if (repo) {
+    const issue = await missedIssue(repo);
+    if (issue || results.some(r => !r.caught)) await writeIssue(repo, issue, missedBody(results));
+  }
+  return 0;
+}
+
 async function main() {
   if (arg("--wait-job")) process.exit(await waitJob(arg("--wait-job")));
+  if (arg("--nightly")) process.exit(await nightly(resolve(arg("--dir", ".")), Number(arg("--nightly"))));
   const dir = resolve(arg("--dir", "."));
   const base = arg("--base", process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
   const max = Number(arg("--max", MAX_BREAKS));
@@ -227,11 +315,12 @@ async function main() {
     deadline = (start ?? Date.now()) + Math.max(10, (secs ?? 25) - 5) * 1000;
   }
   const seed = process.env.GITHUB_SHA || sh("git", ["rev-parse", "HEAD"], dir).trim();
-  const { reachable, results } = await breaks(dir, base, deadline, max, seed);
+  const must = repo ? parseMissed((await missedIssue(repo))?.body) : [];
+  const { reachable, results } = await breaks(dir, base, deadline, max, seed, must);
   const v = verdict(results);
   const fix = await fixCheck(dir, base);
   const lines = [`Break check: ${v.caught} of ${v.made} breaks caught (${reachable} changed lines could be broken; need ${NEED * 100}%).`];
-  for (const r of results.filter(x => !x.caught)) lines.push(`  not caught: ${r.file}:${r.line}  ${r.was.trim()}  ->  ${r.broken.trim()}`);
+  for (const r of results.filter(x => !x.caught)) lines.push(`  not caught${r.must ? " (listed by the nightly job; must be caught)" : ""}: ${r.file}:${r.line}  ${r.was.trim()}  ->  ${r.broken.trim()}`);
   if (fix.applies) lines.push(fix.ok ? `Fix check: ${fix.failsBefore.join(", ")} fails before the fix.` : `Fix check failed: ${fix.why}.`);
   console.log(lines.join("\n"));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n\n") + "\n");

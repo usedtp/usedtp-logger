@@ -15,10 +15,11 @@ on:
         type: string
         default: main
 # actions: read lets the break check time itself against this repo's earlier check jobs and lets "check" read the
-# breaks job's result. A calling repo must grant it too.
+# breaks job's result; issues: read lets it read the nightly job's list of missed breaks. Callers must grant both.
 permissions:
   contents: read
   actions: read
+  issues: read
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -50,6 +51,8 @@ jobs:
         run: node "$CI_DIR/ci/check.mjs" --only livesteps
       - name: Test quality counts only go down (hand-built data, own fakes, source reads, no checks, waits)
         run: node "$CI_DIR/ci/check.mjs" --only testquality
+      - name: Process changes have targets, at most 5 open (usedtp-logger only)
+        run: node "$CI_DIR/ci/check.mjs" --only improvements
       - name: Install test dependencies
         run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
       - name: Tests

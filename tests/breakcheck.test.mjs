@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { addsFix, breakLine, breaks, changedLines, fixCheck, shuffle, testsFor, verdict } from "../ci/breakcheck.mjs";
+import { addsFix, breakLine, breaks, changedLines, fixCheck, missedBody, parseMissed, shuffle, testsFor, untaggedFixes, verdict } from "../ci/breakcheck.mjs";
 
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -99,14 +99,14 @@ test("a break still being tested when the time is up is left out, not counted as
 test("a fix whose new test fails on the code before the fix passes the fix check", async () => {
   const dir = repo(
     { "scripts/add.mjs": "export function add(a, b) {\n  return a - b;\n}\n", "CHANGELOG.md": "# Changelog\n" },
-    { "scripts/add.mjs": ADD, "tests/add.test.mjs": ADD_CHECKED, "CHANGELOG.md": "# Changelog\n- Fix: add adds\n" });
+    { "scripts/add.mjs": ADD, "tests/add.test.mjs": ADD_CHECKED, "CHANGELOG.md": "# Changelog\n- Fix: add adds (why: no test checked it)\n" });
   assert.deepEqual(await fixCheck(dir, "base"), { applies: true, ok: true, failsBefore: ["tests/add.test.mjs"] });
 });
 
 test("a fix whose test also passes on the code before the fix fails the fix check", async () => {
   const dir = repo(
     { "scripts/add.mjs": ADD, "CHANGELOG.md": "# Changelog\n" },
-    { "tests/add.test.mjs": ADD_CHECKED, "CHANGELOG.md": "# Changelog\n- Fix: add adds\n" });
+    { "tests/add.test.mjs": ADD_CHECKED, "CHANGELOG.md": "# Changelog\n- Fix: add adds (why: no test checked it)\n" });
   const r = await fixCheck(dir, "base");
   assert.equal(r.ok, false);
   assert.match(r.why, /fails on the code before the fix/);
@@ -114,11 +114,41 @@ test("a fix whose test also passes on the code before the fix fails the fix chec
 
 test("a fix with no added or changed test fails the fix check", async () => {
   const dir = repo({ "scripts/add.mjs": "export function add(a, b) {\n  return a - b;\n}\n", "CHANGELOG.md": "# Changelog\n" },
-    { "scripts/add.mjs": ADD, "CHANGELOG.md": "# Changelog\n- Fix: add adds\n" });
+    { "scripts/add.mjs": ADD, "CHANGELOG.md": "# Changelog\n- Fix: add adds (why: no test checked it)\n" });
   assert.equal((await fixCheck(dir, "base")).ok, false);
 });
 
 test("a pull request with no fix line skips the fix check", async () => {
   const dir = repo({ "scripts/add.mjs": ADD, "CHANGELOG.md": "# Changelog\n" }, { "CHANGELOG.md": "# Changelog\n- New: a button\n" });
   assert.deepEqual(await fixCheck(dir, "base"), { applies: false });
+});
+
+test("a fix line with no cause, or a cause not on the list, is named", () => {
+  assert.deepEqual(untaggedFixes("+- Fix: a (why: no test checked it)\n+- Fix: b\n+- Fix: c (why: bad luck)"), ["- Fix: b", "- Fix: c (why: bad luck)"]);
+});
+
+test("a fix with no cause fails the fix check before any test runs", async () => {
+  const dir = repo({ "scripts/add.mjs": ADD, "CHANGELOG.md": "# Changelog\n" }, { "tests/add.test.mjs": ADD_CHECKED, "CHANGELOG.md": "# Changelog\n- Fix: add adds\n" });
+  const r = await fixCheck(dir, "base");
+  assert.equal(r.ok, false);
+  assert.match(r.why, /why:/);
+});
+
+test("the nightly issue body lists missed breaks that parseMissed reads back", () => {
+  const body = missedBody([{ file: "scripts/a.mjs", line: 3, was: "  return `x`;", caught: false }, { file: "scripts/b.mjs", line: 1, was: "go();", caught: true }]);
+  assert.deepEqual(parseMissed(body), [{ file: "scripts/a.mjs", line: 3, was: "return 'x';" }]);
+});
+
+test("a line the nightly job listed, in a changed file, must be caught even when 9 in 10 others are", async () => {
+  const base = { "scripts/add.mjs": "export function add(a, b) {\n  return a + b;\n}\nexport function sub(a, b) {\n  return a - b;\n}\n" };
+  const pr = { "scripts/add.mjs": base["scripts/add.mjs"] + "// touched\n", "tests/add.test.mjs": ADD_CHECKED };
+  const dir = repo(base, pr);
+  const { results } = await breaks(dir, "base", Date.now() + 60000, 20, "seed", [{ file: "scripts/add.mjs", line: 5, was: "return a - b;" }]);
+  assert.deepEqual(results.map(r => [r.line, r.must, r.caught]), [[5, true, false]]);
+  assert.equal(verdict(results).ok, false);
+});
+
+test("verdict fails when a must-catch line is missed, whatever the share caught", () => {
+  const r = [...Array.from({ length: 19 }, () => ({ caught: true })), { caught: false, must: true }];
+  assert.equal(verdict(r).ok, false);
 });
