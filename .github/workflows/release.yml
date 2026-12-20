@@ -8,8 +8,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+# check.yml asks for actions: read (the break check reads earlier check jobs); a caller must grant it, or the run
+# fails at startup (1.18.0's first release run did).
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: release
   cancel-in-progress: false
