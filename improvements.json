@@ -49,6 +49,19 @@
       "judge": "2027-01-04",
       "status": "open",
       "basis": "17 of 127 fixes from Oct 12 to Dec 20 were the same fault made in several modules at once: 1.7 a week"
+    },
+    {
+      "id": "real-data",
+      "what": "Real dnd5e 2024 data in the test kit; test data files counted (usedtp Logger 1.24.0)",
+      "commit": "2707547db31ca386eed24dd9bf8d1e222891c5b9",
+      "measure": "quality:handBuiltData",
+      "before": 29,
+      "target": 5,
+      "better": "down",
+      "since": "2026-12-21",
+      "judge": "2027-01-04",
+      "status": "open",
+      "basis": "game data written by hand in test data files or with quoted keys in the 9 repos on Dec 21: 29 places (26 in Flight Plan's NPC monsters, moved to the kit's real data in the same change)"
     }
   ]
 }
