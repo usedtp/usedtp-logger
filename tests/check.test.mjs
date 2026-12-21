@@ -87,3 +87,12 @@ test("an unknown step is refused", () => {
 test("lint versions are pinned, so local and CI lint the same", () => {
   for (const p of LINT_PACKAGES) assert.match(p, /@\d+\.\d+\.\d+$/);
 });
+
+test("--only takes several steps at once and refuses an unknown one among them", () => {
+  const ok = spawnSync(process.execPath, [CHECK, "--only", "syntax,module", "--dir", repo()], { encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stdout);
+  assert.match(ok.stdout, /^ok: syntax, module$/m);
+  const bad = spawnSync(process.execPath, [CHECK, "--only", "syntax,lnit", "--dir", repo()], { encoding: "utf8" });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stdout, /unknown step "lnit"/);
+});

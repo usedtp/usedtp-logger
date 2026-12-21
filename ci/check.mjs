@@ -4,7 +4,8 @@
 //                                      (livesteps: live self-test steps use the kit, no fixed waits; see ci/live-steps.mjs)
 //                                      (rules2024: nothing can pick up dnd5e 2014 content; see ci/rules-2014.mjs)
 //                                      (coverage only in a repo with coverage-baseline.json; see ci/coverage.mjs)
-//   node ci/check.mjs --only lint      one step (CI calls each step this way, so local and CI never differ)
+//   node ci/check.mjs --only lint      one step, or several: --only syntax,lint (CI calls steps this way, so local
+//                                      and CI never differ)
 //   node ci/check.mjs --dir ../other   another repo
 // In a module repo: "check": "node node_modules/usedtp-logger/ci/check.mjs" in package.json scripts.
 // Lint tools are installed once into LINT_DIR (default: <tmp>/usedtp-lint-<versions>); set USEDTP_LINT_DIR to move it.
@@ -159,9 +160,11 @@ if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const arg = name => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
   const only = arg("--only");
   const dir = resolve(arg("--dir") ?? ".");
-  if (only && !STEPS.includes(only)) { console.log(`FAIL unknown step "${only}"; steps: ${STEPS.join(", ")}`); process.exit(2); }
+  const asked = only ? only.split(",").map(x => x.trim()).filter(Boolean) : STEPS;
+  const unknown = asked.filter(x => !STEPS.includes(x));
+  if (unknown.length) { console.log(`FAIL unknown step "${unknown.join(", ")}"; steps: ${STEPS.join(", ")}`); process.exit(2); }
   if (!existsSync(dir) || !statSync(dir).isDirectory()) { console.log(`FAIL no directory ${dir}`); process.exit(2); }
-  const results = check(dir, only ? [only] : STEPS);
+  const results = check(dir, asked);
   const failed = results.filter(r => !r.ok);
   for (const r of failed) console.log(`FAIL ${r.step}\n${r.out.split("\n").map(l => `  ${l}`).join("\n")}`);
   console.log(failed.length ? `FAILED: ${failed.map(r => r.step).join(", ")}` : `ok: ${results.map(r => r.step + (r.skipped ? ` (off: no ${{ testquality: QUALITY_FILE, improvements: IMPROVEMENTS_FILE }[r.step] ?? "coverage-baseline.json"})` : "")).join(", ")}`);

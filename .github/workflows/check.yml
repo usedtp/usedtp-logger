@@ -35,40 +35,32 @@ jobs:
           repository: usedtp/usedtp-logger
           ref: ${{ inputs.ci-ref }}
           path: .usedtp-ci
-      - name: Point at CI scripts
-        run: echo "CI_DIR=${{ github.repository == 'usedtp/usedtp-logger' && '.' || '.usedtp-ci' }}" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      # Each step is ci/check.mjs, the same script `npm run check` runs locally.
-      - name: Syntax
-        run: node "$CI_DIR/ci/check.mjs" --only syntax
-      - name: Lint
-        run: USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only lint
-      - name: 2024 rules only (no dnd5e 2014 content)
-        run: node "$CI_DIR/ci/check.mjs" --only rules2024
-      - name: Live steps use the test kit (no fixed waits, new steps in the list form)
-        run: node "$CI_DIR/ci/check.mjs" --only livesteps
-      - name: Test quality counts only go down (hand-built data, own fakes, source reads, no checks, waits)
-        run: node "$CI_DIR/ci/check.mjs" --only testquality
-      - name: Process changes have targets, at most 5 open (usedtp-logger only)
-        run: node "$CI_DIR/ci/check.mjs" --only improvements
-      - name: Install test dependencies
-        run: if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
-      # Breaks the pull request's changed lines on purpose, in the background beside the steps below, and stops when
-      # they end, so no merge waits longer; 9 in 10 must make a test fail. See ci/breakcheck.mjs.
-      - name: Start the break check and fix check beside the tests
-        if: github.event_name == 'pull_request'
+      # Each step is ci/check.mjs, the same script `npm run check` runs locally. Few steps: each step costs the runner
+      # about half a second to start, so the quick ones share one (1.22.0).
+      - name: Syntax, lint, 2024 rules only, live steps, test quality, process changes
+        run: |
+          CI_DIR="${{ github.repository == 'usedtp/usedtp-logger' && '.' || '.usedtp-ci' }}"
+          echo "CI_DIR=$CI_DIR" >> "$GITHUB_ENV"
+          USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only syntax,lint,rules2024,livesteps,testquality,improvements
+      # On a pull request the break check starts here in the background, beside the tests, and is stopped when they
+      # end, so no merge waits longer; 9 in 10 of its breaks must make a test fail. See ci/breakcheck.mjs.
+      - name: Install test dependencies (and start the break check and fix check beside the tests)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: nohup node "$CI_DIR/ci/breakcheck.mjs" --background "$RUNNER_TEMP/breaks" > "$RUNNER_TEMP/breaks.log" 2>&1 &
+        run: |
+          if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            nohup node "$CI_DIR/ci/breakcheck.mjs" --background "$RUNNER_TEMP/breaks" > "$RUNNER_TEMP/breaks.log" 2>&1 &
+          fi
       - name: Tests
         run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only tests
-      - name: module.json and CHANGELOG
-        run: node "$CI_DIR/ci/check.mjs" --only module
-      # Only in a repo that commits coverage-baseline.json; reads what the Tests step wrote.
-      - name: Coverage floor
-        run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only coverage
-      - name: Break check and fix check (stopped now; ran beside the steps above)
-        if: github.event_name == 'pull_request'
-        run: node "$CI_DIR/ci/breakcheck.mjs" --result "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks.log"; exit 1; }
+      # Coverage only in a repo that commits coverage-baseline.json; it reads what the Tests step wrote.
+      - name: module.json and CHANGELOG, coverage floor, break check and fix check
+        run: |
+          USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only module,coverage
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node "$CI_DIR/ci/breakcheck.mjs" --result "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks.log"; exit 1; }
+          fi
