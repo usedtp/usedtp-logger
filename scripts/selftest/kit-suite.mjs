@@ -105,8 +105,8 @@ export async function kitSuite(t) {
     }],
     expect: [[() => JSON.stringify([...(door.card?.whisper ?? [])].sort()) === JSON.stringify(gmIds().sort()), () => `whisper ${JSON.stringify(door.card?.whisper)}; GMs ${JSON.stringify(gmIds())}`]]
   });
-  await t.check("Doors: find2024 finds the 2024 Torch in dnd5e's 2024 equipment", {
-    do: [async () => { door.torch = await find2024("Item", "Torch"); }],
+  await t.check("Doors: find2024 finds the 2024 Dagger in dnd5e's 2024 equipment", {
+    do: [async () => { door.torch = await find2024("Item", "Dagger"); }],
     expect: [[() => door.torch?.pack === "dnd5e.equipment24" && !isItem2014(door.torch), () => `found ${door.torch?.name ?? "nothing"} in ${door.torch?.pack ?? "no compendium"}, rules ${door.torch?.system?.source?.rules}`]]
   });
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.20.1
+- Self-test: the find2024 step looks up the Dagger, the item the kit suite already copies from dnd5e's 2024 equipment, so the step rests on a name proven in a real world.
+
 ## 1.20.0
 - New: `UsedtpLogger.doors`, one tested way to do each Foundry job that gave the same bug in several modules. `savedPosition(token)`: where a token is saved, not where its move animation has it. `isActiveGM()`: only the active GM's browser writes. `canSee(token)`: Foundry's own answer on the canvas, the hidden flag off it. `saveJSON(dir, name, data)`: makes each missing folder and refuses names Foundry will not upload. `toGMs(data)`: a GM-only card through Foundry's "gm" message mode, dropping any whisper list first. `find2024(documentName, name)`: only from dnd5e's 2024 compendiums. `inViewLimit`: a time limit that counts only time with the page in view. Each names the Foundry page or the past fixes it comes from.
 - CI: step "testquality" also counts module code that does a door's job by hand (raw position reads, activeGM, isVisible, uploads, GM whispers). Each count may only go down, so new code uses the door. A kind the baseline does not list yet starts at today's count with `--write`.
