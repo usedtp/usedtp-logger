@@ -94,20 +94,22 @@ Hooks.once("init", () => {
   Hooks.callAll("usedtpLogger.ready", api);
 });
 
-Hooks.once("ready", () => {
+/** What the ready hook runs. Tests pass stand-ins for the self-test runner, the digest and the page's listeners. */
+export function onReady({ tests = selfTest, digests = digest, listen = (type, fn) => globalThis.addEventListener?.(type, fn) } = {}) {
   setTimeout(() => core.resendQueued(), 3000);
   Hooks.on("userConnected", (user, connected) => core.onUserConnected(user, connected));
-  globalThis.addEventListener?.("beforeunload", () => { core.flush(); digest.touchSession(); });
-  Hooks.on("renderChatMessageHTML", (message, html) => digest.bindCard(message, html));
+  listen("beforeunload", () => { core.flush(); digests.touchSession(); });
+  Hooks.on("renderChatMessageHTML", (message, html) => digests.bindCard(message, html));
   setTimeout(() => {
     const log = core.get(MODULE_ID);
-    log.guard("session digest", () => digest.startSession({ auto: game.settings.get(MODULE_ID, "digestAuto") !== false }), { notify: false });
+    log.guard("session digest", () => digests.startSession({ auto: game.settings.get(MODULE_ID, "digestAuto") !== false }), { notify: false });
   }, 5000);
   try {
-    selfTest.register(MODULE_ID, selfTest.kitSuite, { title: "usedtp Logger" });
+    tests.register(MODULE_ID, tests.kitSuite, { title: "usedtp Logger" });
   } catch (err) {
     core.get(MODULE_ID).error("self-test suite not registered", err);
   }
-  selfTest.recover().catch(err => core.get(MODULE_ID).error("self-test recover failed", err));
-  selfTest.scheduleAutoRun();
-});
+  tests.recover().catch(err => core.get(MODULE_ID).error("self-test recover failed", err));
+  tests.scheduleAutoRun();
+}
+Hooks.once("ready", () => onReady());
