@@ -1,0 +1,31 @@
+{
+  "system": "dnd5e",
+  "version": "6.1.2",
+  "commit": "9a6ea7fa56e780f643a9701c2568e0d65962890d",
+  "packs": {
+    "monsters": {
+      "pack": "actors24",
+      "documents": 388
+    },
+    "equipment": {
+      "pack": "equipment24",
+      "documents": 632
+    },
+    "spells": {
+      "pack": "spells24",
+      "documents": 341
+    },
+    "classes": {
+      "pack": "classes24",
+      "documents": 279
+    },
+    "feats": {
+      "pack": "feats24",
+      "documents": 17
+    },
+    "origins": {
+      "pack": "origins24",
+      "documents": 63
+    }
+  }
+}

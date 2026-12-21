@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.24.0
+- Test kit: real dnd5e 2024 data for Node tests. `dnd5e2024(pack, name)` gives a monster, item, spell, class, feat or origin exactly as the dnd5e system stores it in its own compendium (SRD 5.2, dnd5e 6.1.2), and `env.actor2024(name)` and `env.item2024(actor, pack, name)` make it the way Foundry loads it (new id, live activities). The data is in test-support/dnd5e-2024, rebuilt only with `ci/dnd5e-data.mjs`; it is not in the module zip.
+- CI: test quality counts a new kind, `handBuiltData`: game data written by hand in a test data file (.json, .yml) or with a quoted key (`"system": {`). Before, a monster written by hand in a .json file passed the hand-built check unseen (Flight Plan 0.65.0's tests). Each repo starts the count at today's number; it may only go down. Play is unchanged.
+
 ## 1.23.1
 - CI: lint started in 1.23.0 kept the install step open until lint ended (about 3 seconds), because GitHub ends a step only when all its output is closed. Lint's output now goes only to its file, so the step ends at once.
 

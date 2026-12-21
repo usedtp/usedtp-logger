@@ -8,3 +8,4 @@ export {
   Macro, Folder, JournalEntry, JournalEntryPage, Roll, fromUuidSync
 } from "./world.mjs";
 export * as utils from "./utils.mjs";
+export { dnd5e2024, names2024, DND5E_2024, PACKS_2024 } from "./dnd5e-2024.mjs";

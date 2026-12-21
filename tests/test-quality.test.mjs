@@ -27,7 +27,7 @@ const BAD = [
 test("counts finds each kind of fault where it is", () => {
   const c = counts(repo({ "tests/a.test.mjs": BAD, "scripts/a.mjs": "setTimeout(go, 10);\n", "scripts/selftest.mjs": "setTimeout(go, 10);\n" }));
   assert.deepEqual(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.length])),
-    { handBuilt: 1, ownFakes: 1, sourceReads: 1, noCheck: 1, realWaits: 1, moduleWaits: 1, rawPosition: 0, rawActiveGM: 0, rawVisible: 0, rawUpload: 0, rawGMWhisper: 0 });
+    { handBuilt: 1, ownFakes: 1, sourceReads: 1, noCheck: 1, realWaits: 1, moduleWaits: 1, handBuiltData: 0, rawPosition: 0, rawActiveGM: 0, rawVisible: 0, rawUpload: 0, rawGMWhisper: 0 });
 });
 
 test("a fake-time wait (env.wait) and a short wait are not real waits", () => {
@@ -84,4 +84,27 @@ test("writeBaseline starts a kind the baseline lacks at today's count, so adopti
   assert.equal(b.rawPosition, 2);
   assert.equal(b.rawUpload, 1, "a kind already there still only goes down");
   assert.deepEqual(testQuality(dir).problems.map(p => p.split(":")[0]), ["rawUpload"], "only the kind that was already counted fails");
+});
+
+test("1.24.0 game data written by hand in a test data file or with a quoted key counts; data loaded from the kit does not", () => {
+  const sys = "sys" + "tem"; // the kind's own test data, kept out of this file's own counts
+  const monster = { name: "Wolf", type: "npc", [sys]: { abilities: { int: { value: 3 } } }, items: [{ name: "Bite", type: "weapon", [sys]: {} }] };
+  const c = counts(repo({
+    "tests/fixtures/wolf.json": JSON.stringify(monster, null, 1),
+    "tests/fixtures/wolf.yml": `name: Wolf\n${sys}:\n  abilities: {}\nitems:\n  - name: Bite\n    ${sys}: {}\n`,
+    "tests/b.test.mjs": 'const wolf = JSON.parse(\'{"name":"Wolf","system": {"x":1}}\'); const kit = dnd5e2024("monsters", "Wolf"); test("x", () => assert.ok(wolf && kit));',
+    "tests/package.json": '{ "name": "not game data" }'
+  }));
+  assert.deepEqual(c.handBuiltData.sort(), ["tests/b.test.mjs", "tests/fixtures/wolf.json", "tests/fixtures/wolf.json", "tests/fixtures/wolf.yml", "tests/fixtures/wolf.yml"]);
+  assert.equal(c.handBuilt.length, 0, "the unquoted form stays its own kind");
+});
+
+test("1.24.0 a repo adopting the new kind: --write starts it at today's count and lowers no other; a rise then fails", () => {
+  const dir = repo({ "tests/fixtures/wolf.json": '{"name":"Wolf","system": {}}', [BASELINE_FILE]: JSON.stringify({ handBuilt: 5 }) });
+  assert.deepEqual(writeBaseline(dir), { handBuilt: 0, ownFakes: 0, sourceReads: 0, noCheck: 0, realWaits: 0, moduleWaits: 0, handBuiltData: 1, rawPosition: 0, rawActiveGM: 0, rawVisible: 0, rawUpload: 0, rawGMWhisper: 0 });
+  assert.equal(testQuality(dir).ok, true);
+  writeFileSync(join(dir, "tests/fixtures/ogre.json"), '{"name":"Ogre","system": {"abilities": {}}}');
+  const r = testQuality(dir);
+  assert.equal(r.ok, false);
+  assert.match(r.problems.join("\n"), /handBuiltData: 2, up from 1 \(tests\/fixtures\/ogre\.json, tests\/fixtures\/wolf\.json\)\. game data written by hand/);
 });
