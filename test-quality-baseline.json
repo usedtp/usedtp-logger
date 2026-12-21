@@ -4,5 +4,10 @@
   "sourceReads": 5,
   "noCheck": 3,
   "realWaits": 9,
-  "moduleWaits": 7
+  "moduleWaits": 7,
+  "rawPosition": 0,
+  "rawActiveGM": 4,
+  "rawVisible": 0,
+  "rawUpload": 2,
+  "rawGMWhisper": 2
 }

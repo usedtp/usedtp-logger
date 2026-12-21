@@ -5,6 +5,7 @@ import { registerGMRequest, requestGM } from "./gm-request.mjs";
 import * as digest from "./digest.mjs";
 import { isPack2014, isPack2024, packs2024 } from "./rules2024.mjs";
 import { swap2014 } from "./swap2014.mjs";
+import { doors } from "./doors.mjs";
 
 const { MODULE_ID } = core;
 
@@ -34,6 +35,8 @@ const api = {
   /** The 2024 rules are the rule set: which dnd5e compendiums are 2024 content (rules2024.mjs). */
   rules2024: { isPack2014, isPack2024, packs: (documentName = null) => packs2024(game.packs, documentName) },
   swap2014: (options = {}) => swap2014(options),
+  /** One tested way to do each Foundry job that gave the same bug in several modules (doors.mjs). */
+  doors,
   selfTest: {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),

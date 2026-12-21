@@ -118,6 +118,18 @@ CI also breaks a pull request's changed lines on purpose (`ci/breakcheck.mjs`, t
 CI step "testquality" (`ci/test-quality.mjs`) counts test faults that let bugs through and lets each count only go down from `test-quality-baseline.json`: hand-built dnd5e data (`system: {`), a test file's own fake of Foundry globals, tests reading scripts/ source, tests with no check, real waits over 50 ms, and `setTimeout` in module code. Lower the baseline with `node node_modules/usedtp-logger/ci/test-quality.mjs --write`.
 
 Every fix line a pull request adds ends with "(why: ...)", one of the causes in `ci/breakcheck.mjs` (`WHY`). A nightly workflow (`.github/workflows/nightly.yml`; each module calls it on a schedule with `issues: write`) breaks lines changed in the last 4 weeks and keeps the issue "Breaks no test caught (nightly)"; a pull request that changes a listed file must catch each listed break in it. Each change to these checks is listed in `improvements.json` with a target, judged by the weekly workflow 2 weeks later; a miss gets a revert pull request.
+### Doors (1.20.0)
+`UsedtpLogger.doors` holds one tested way to do each Foundry job that gave the same bug in several modules. Use them in new code; CI step "testquality" counts raw uses in scripts/ and lets each count only go down.
+| Door | Use it for |
+|---|---|
+| `savedPosition(token)` | Where a token is saved `{ x, y, elevation }`. On v14 the live x and y follow the move animation. |
+| `isActiveGM()` | Code that writes once for the world. With two GMs on, `isGM` alone writes twice. |
+| `canSee(token)` | Whether this browser's user can see the token. |
+| `saveJSON(dir, name, data)` | Saving a .json file under Data, making each missing folder first. |
+| `toGMs(data)` | Chat data only the GMs get. |
+| `find2024(documentName, name)` | A document by name from dnd5e's 2024 compendiums only. |
+| `inViewLimit(promise, ms, msg)` | A time limit that counts only time with the page in view. |
+
 Helpers: `check`, `step` (old form), `ok`, `equal`, `skip`, `until` (`waitFor` is deprecated: it calls `until`), `scene`, `actor`, `items` (copy from a compendium), `token`, `combat`, `target`, `fixDice`.
 
 Shared test kit (1.2.0). Use these instead of writing your own copy in each test file:

@@ -27,6 +27,7 @@
 import { installFoundry, OWNERSHIP, REPORT_OUTCOMES } from "./foundry-mock.mjs";
 import * as U from "./utils.mjs";
 import * as gmRequest from "../scripts/gm-request.mjs";
+import { doors } from "../scripts/doors.mjs";
 import { installMore, mathExpression, getSpeakerActor, Color } from "./world-more.mjs";
 
 export { REPORT_OUTCOMES };
@@ -85,6 +86,12 @@ export class Document {
   /** Schema work Foundry does on data (defaults, data classes); created: true when the document is built. */
   _kitPrepare(created) {}
 
+  /**
+   * The saved data. Foundry keeps it apart from live values: on v14 a token's x, y and elevation follow its move
+   * animation (env.sliding). Here it is the document itself unless a test set it apart.
+   */
+  get _source() { return this._kitSource ?? this; }
+  set _source(v) { Object.defineProperty(this, "_kitSource", { value: v, writable: true, configurable: true, enumerable: false }); }
   get documentName() { return this.constructor.documentName; }
   get id() { return this._id; }
   get uuid() {
@@ -211,6 +218,7 @@ export class Document {
       }
       const { _id: _, ...apply } = changes;
       U.mergeObject(doc, apply, { performDeletions: true });
+      if (doc._kitSource && doc._kitSource !== doc) U.mergeObject(doc._kitSource, U.deepClone(apply), { performDeletions: true });
       doc._kitPrepare(false);
       env.updates.push({ name, id: doc.id, uuid: doc.uuid, changes: U.deepClone(changes) });
       globalThis.Hooks.callAll(`update${name}`, doc, changes, options, user?.id);
@@ -565,6 +573,7 @@ export function installWorld(o = {}) {
   if (loggerApi) {
     Object.assign(loggerApi, {
       gm: { register: gmRequest.registerGMRequest, request: gmRequest.requestGM },
+      doors,
       selfTest: { register: (moduleId, fn, options) => e.selfTests.push({ moduleId, fn, options }), isSandbox: () => false }
     });
     globalThis.UsedtpLogger = loggerApi;
@@ -607,6 +616,15 @@ export function installWorld(o = {}) {
     name: actor?.name ?? "Token", actorId: actor?.id ?? null, actorLink: true, x: 0, y: 0, width: 1, height: 1, elevation: 0,
     disposition: 1, hidden: false, ...data
   }, scene);
+  /**
+   * A token still sliding to its saved spot: its live x, y and elevation are `at`, its _source keeps where it was
+   * saved, as on Foundry v14 during the move animation. env.sliding(token, { x: 0, y: 0 }).
+   */
+  e.sliding = (token, at = {}) => {
+    token._source = { ...token.toObject(), x: token.x, y: token.y, elevation: token.elevation };
+    Object.assign(token, at);
+    return token;
+  };
   /** Any scene child: env.placeable(scene, "Wall", { c: [0,0,100,0] }). */
   e.placeable = (scene, name, data = {}) => build(classFor(name), data, scene);
   /** A chat message already in the log. */
@@ -633,6 +651,8 @@ export function installWorld(o = {}) {
       get actor() { return t.actor; }, get name() { return t.name; },
       get x() { return t.x; }, get y() { return t.y; }, get w() { return t.width * size; }, get h() { return t.height * size; },
       get center() { return { x: t.x + t.width * size / 2, y: t.y + t.height * size / 2 }; }, visible: !t.hidden,
+      /** Token#isVisible for this browser: vision is not modelled, so GMs see all and players see tokens not hidden. A test may set it. */
+      isVisible: !t.hidden || !!user()?.isGM,
       getCenterPoint(data = {}) { return t.getCenterPoint(data); },
       /** The users targeting this token. */
       get targeted() { return new Set(g.users.contents.filter(u => u.targets?.has(this))); },

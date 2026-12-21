@@ -30,7 +30,7 @@ const level = l => (typeof l === "string" ? OWNERSHIP[l] : l);
 export const REPORT_OUTCOMES = ["logged", "sent", "queued", "rejected"];
 
 export function installFoundry(o = {}) {
-  const env = { uploads: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [], copied: [] };
+  const env = { uploads: [], dirs: [], notes: [], emitted: [], logged: [], updates: [], deleted: [], created: [], copied: [] };
   const userList = (o.users ?? [{ id: "gm1", name: "GM", isGM: true }, { id: "p1", name: "Player", isGM: false }])
     .map(u => ({ active: true, isGM: false, name: u.id, ...u }));
   const users = new Map(userList.map(u => [u.id, u]));
@@ -193,8 +193,17 @@ export function installFoundry(o = {}) {
       mergeObject: (a, b) => Object.assign(a, structuredClone(b))
     },
     applications: { apps: { FilePicker: { implementation: {
-      browse: async () => ({ files: [], dirs: [] }),
-      createDirectory: async () => ({}),
+      // Folders under Data: browse fails on a missing one and createDirectory on one that is there, as in Foundry
+      // (FilePicker page: "The requested subdirectory path must not already exist."). env.dirs lists those made.
+      browse: async (src, path) => {
+        if (!env.dirs.includes(String(path))) throw new Error(`Directory ${path} does not exist`);
+        return { files: [], dirs: [] };
+      },
+      createDirectory: async (src, path) => {
+        if (env.dirs.includes(String(path))) throw new Error(`The directory ${path} already exists`);
+        env.dirs.push(String(path));
+        return {};
+      },
       upload: async (src, dir, file) => { env.uploads.push({ dir, name: file.name, body: JSON.parse(await file.text()) }); return {}; }
     } } } }
   };
