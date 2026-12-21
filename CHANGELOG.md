@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.23.1
+- CI: lint started in 1.23.0 kept the install step open until lint ended (about 3 seconds), because GitHub ends a step only when all its output is closed. Lint's output now goes only to its file, so the step ends at once.
+
 ## 1.23.0
 - CI: the shared check is quicker than before 1.18.0. Lint, the slowest quick check, now runs in the background beside the tests, as the break check does, and reports in the last step. The CI scripts come from the repo's own usedtp-logger devDependency instead of a second checkout; the check fails if that devDependency is pinned to another commit than `ci-ref`. Nothing is checked less.
 
