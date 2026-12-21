@@ -47,8 +47,10 @@ jobs:
             if [ "${#REF}" = 40 ] && ! grep -q "$REF" package-lock.json; then echo "package.json pins usedtp-logger to another commit than ci-ref ($REF); use the same one."; exit 1; fi
           fi
           echo "CI_DIR=$CI_DIR" >> "$GITHUB_ENV"
+          export CI_DIR
           mkdir -p "$RUNNER_TEMP/bg"
-          (USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only lint > "$RUNNER_TEMP/bg/lint.log" 2>&1; echo $? > "$RUNNER_TEMP/bg/lint.code") &
+          # Every output of a background job goes to a file: GitHub ends the step only when its output is closed.
+          nohup bash -c 'USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only lint > "$RUNNER_TEMP/bg/lint.log" 2>&1; echo $? > "$RUNNER_TEMP/bg/lint.code"' > /dev/null 2>&1 &
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             nohup node "$CI_DIR/ci/breakcheck.mjs" --background "$RUNNER_TEMP/breaks" > "$RUNNER_TEMP/breaks.log" 2>&1 &
           fi
