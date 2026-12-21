@@ -2,7 +2,8 @@
 //
 // Break check: breaks the pull request's changed lines in scripts/ one at a time, picked at random, and reruns only
 // the test files that load that script, stopping at the first failure. 9 in 10 of the breaks made must make a test
-// fail. It stops when its time is up, so it ends before "check / check" does and no merge waits longer.
+// fail. In CI it runs in the background of the check job beside the tests (--background) and is told to stop when
+// the check's own steps end (--result), so no merge waits longer.
 // Fix check: when the pull request's CHANGELOG adds a fix line, the tests it adds or changes must fail on the code
 // before the fix and pass after it.
 //
@@ -11,9 +12,9 @@
 // a pull request that changes one of those files must catch the break of each listed line in it.
 // Use: node ci/breakcheck.mjs [--dir repo] [--base origin/main] [--budget seconds] [--max 20]
 //      node ci/breakcheck.mjs --nightly 200
-//      node ci/breakcheck.mjs --wait-job <name>   (in "check / check": wait for the breaks job and pass on its result)
-// In GitHub Actions the budget is the median time of the repo's last successful check jobs, less what has run.
-import { readFileSync, writeFileSync, existsSync, readdirSync, cpSync, rmSync, mkdtempSync, symlinkSync, appendFileSync } from "node:fs";
+//      node ci/breakcheck.mjs --background <state dir>   (start beside the tests; runs until --result)
+//      node ci/breakcheck.mjs --result <state dir>       (stop the breaks, wait for the fix check, pass on the result)
+import { readFileSync, writeFileSync, existsSync, readdirSync, cpSync, rmSync, mkdtempSync, mkdirSync, symlinkSync, appendFileSync } from "node:fs";
 import { join, resolve, basename, relative } from "node:path";
 import { tmpdir, availableParallelism } from "node:os";
 import { spawn, execFileSync } from "node:child_process";
@@ -130,15 +131,18 @@ export function missedBody(results) {
 
 const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: "utf8", maxBuffer: 64 << 20 });
 
-function runTest(cwd, file, timeoutMs) {
+function runTest(cwd, file, timeoutMs, live = null) {
   return new Promise(res => {
     // A test runner started from inside another (as in this repo's own tests) reports to its parent and exits 0
     // whatever happens, unless NODE_TEST_CONTEXT is cleared.
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const p = spawn(process.execPath, ["--test", "--test-reporter=dot", file], { cwd, env, stdio: "ignore" });
-    const t = setTimeout(() => { p.kill("SIGKILL"); res("timeout"); }, timeoutMs);
-    p.on("exit", code => { clearTimeout(t); res(code === 0 ? "pass" : "fail"); });
+    let cut = false;
+    const stop = () => { if (!cut) { cut = true; p.kill("SIGKILL"); res("timeout"); } };
+    if (live) live.add(stop);
+    const t = setTimeout(stop, timeoutMs);
+    p.on("exit", code => { clearTimeout(t); live?.delete(stop); if (!cut) res(code === 0 ? "pass" : "fail"); });
   });
 }
 
@@ -149,7 +153,15 @@ function copyRepo(dir) {
   return to;
 }
 
-export async function breaks(dir, base, deadline, max, seed, must = []) {
+/**
+ * deadline: a time in ms, or a function that turns true when the time is up. A break still being tested then is cut
+ * short and left out. workers: how many breaks run at once (default: one per CPU).
+ */
+export async function breaks(dir, base, deadline, max, seed, must = [], { workers: want = availableParallelism() } = {}) {
+  const over = typeof deadline === "function" ? deadline : () => Date.now() >= deadline;
+  const left = () => (typeof deadline === "function" ? 10 * 60 * 1000 : Math.max(1000, deadline - Date.now()));
+  const live = new Set();
+  const watch = setInterval(() => { if (over()) for (const stop of [...live]) stop(); }, 100);
   const diff = sh("git", ["diff", "-U0", `${base}...HEAD`, "--", "scripts"], dir);
   const tests = readdirSync(join(dir, "tests")).filter(f => f.endsWith(".test.mjs"))
     .map(f => ({ file: `tests/${f}`, text: readFileSync(join(dir, "tests", f), "utf8") }));
@@ -168,20 +180,20 @@ export async function breaks(dir, base, deadline, max, seed, must = []) {
   });
   const key = l => `${l.file}:${l.line}`, seen = new Set(forced.map(key));
   const todo = [...forced, ...shuffle(lines.filter(l => !seen.has(key(l))), seed).slice(0, Math.max(0, max - forced.length))];
-  const workers = Math.max(1, Math.min(availableParallelism(), todo.length));
+  const workers = Math.max(1, Math.min(want, todo.length));
   const copies = Array.from({ length: workers }, () => copyRepo(dir));
   const results = [];
   let next = 0;
   await Promise.all(copies.map(async copy => {
-    while (next < todo.length && Date.now() < deadline) {
+    while (next < todo.length && !over()) {
       const b = todo[next++];
       const path = join(copy, b.file), orig = readFileSync(path, "utf8"), src = orig.split("\n");
       src[b.line - 1] = b.broken;
       writeFileSync(path, src.join("\n"));
       let caught = false, finished = true;
       for (const t of testsFor(b.file, tests)) {
-        if (Date.now() >= deadline) { finished = false; break; }
-        const r = await runTest(copy, t, Math.max(1000, deadline - Date.now()));
+        if (over()) { finished = false; break; }
+        const r = await runTest(copy, t, left(), live);
         if (r === "timeout") { finished = false; break; }
         if (r === "fail") { caught = true; break; }
       }
@@ -190,6 +202,7 @@ export async function breaks(dir, base, deadline, max, seed, must = []) {
       if (caught || finished) results.push({ ...b, caught });
     }
   }));
+  clearInterval(watch);
   for (const c of copies) rmSync(c, { recursive: true, force: true });
   return { reachable: lines.length, results };
 }
@@ -221,47 +234,6 @@ async function api(path) {
   });
   if (!r.ok) throw new Error(`GitHub API ${path}: ${r.status}`);
   return r.json();
-}
-
-/** Seconds the repo's last successful "check" jobs took (median), or null when GitHub cannot say. */
-async function checkSeconds(repo) {
-  try {
-    const runs = await api(`/repos/${repo}/actions/runs?status=success&event=pull_request&per_page=10`);
-    const secs = [];
-    for (const run of runs.workflow_runs ?? []) {
-      const { jobs = [] } = await api(`/repos/${repo}/actions/runs/${run.id}/jobs`);
-      for (const j of jobs) if (/(^|\/ )check$/.test(j.name) && j.started_at && j.completed_at)
-        secs.push((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000);
-    }
-    secs.sort((a, b) => a - b);
-    return secs.length ? secs[Math.floor(secs.length / 2)] : null;
-  } catch { return null; }
-}
-
-async function ownJobStart(repo, runId, name) {
-  try {
-    const { jobs = [] } = await api(`/repos/${repo}/actions/runs/${runId}/jobs`);
-    const j = jobs.find(x => new RegExp(`(^|/ )${name}$`).test(x.name));
-    return j?.started_at ? Date.parse(j.started_at) : null;
-  } catch { return null; }
-}
-
-/** In "check / check": wait for the breaks job of this run, then pass or fail with it. */
-async function waitJob(name) {
-  const repo = process.env.GITHUB_REPOSITORY, runId = process.env.GITHUB_RUN_ID;
-  const until = Date.now() + 10 * 60 * 1000;
-  while (Date.now() < until) {
-    const { jobs = [] } = await api(`/repos/${repo}/actions/runs/${runId}/jobs`);
-    const j = jobs.find(x => new RegExp(`(^|/ )${name}$`).test(x.name));
-    if (!j) { console.log(`no "${name}" job in this run`); return 1; }
-    if (j.status === "completed") {
-      console.log(`"${name}" ${j.conclusion}`);
-      return j.conclusion === "success" ? 0 : 1;
-    }
-    await new Promise(r => setTimeout(r, 2000));
-  }
-  console.log(`"${name}" did not finish in 10 minutes`);
-  return 1;
 }
 
 function arg(name, fallback) {
@@ -300,31 +272,58 @@ async function nightly(dir, count) {
   return 0;
 }
 
-async function main() {
-  if (arg("--wait-job")) process.exit(await waitJob(arg("--wait-job")));
-  if (arg("--nightly")) process.exit(await nightly(resolve(arg("--dir", ".")), Number(arg("--nightly"))));
-  const dir = resolve(arg("--dir", "."));
-  const base = arg("--base", process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
-  const max = Number(arg("--max", MAX_BREAKS));
-  const repo = process.env.GITHUB_REPOSITORY;
-  let deadline;
-  if (arg("--budget")) deadline = Date.now() + Number(arg("--budget")) * 1000;
-  else {
-    const secs = repo ? await checkSeconds(repo) : null;
-    const start = repo ? await ownJobStart(repo, process.env.GITHUB_RUN_ID, "breaks") : null;
-    deadline = (start ?? Date.now()) + Math.max(10, (secs ?? 25) - 5) * 1000;
-  }
-  const seed = process.env.GITHUB_SHA || sh("git", ["rev-parse", "HEAD"], dir).trim();
-  const must = repo ? parseMissed((await missedIssue(repo))?.body) : [];
-  const { reachable, results } = await breaks(dir, base, deadline, max, seed, must);
+/** The break check and the fix check of a pull request: { code, lines }. */
+export async function prCheck(dir, base, deadline, { max = MAX_BREAKS, seed, must = [], workers } = {}) {
+  const [{ reachable, results }, fix] = await Promise.all([breaks(dir, base, deadline, max, seed, must, { workers }), fixCheck(dir, base)]);
   const v = verdict(results);
-  const fix = await fixCheck(dir, base);
   const lines = [`Break check: ${v.caught} of ${v.made} breaks caught (${reachable} changed lines could be broken; need ${NEED * 100}%).`];
   for (const r of results.filter(x => !x.caught)) lines.push(`  not caught${r.must ? " (listed by the nightly job; must be caught)" : ""}: ${r.file}:${r.line}  ${r.was.trim()}  ->  ${r.broken.trim()}`);
   if (fix.applies) lines.push(fix.ok ? `Fix check: ${fix.failsBefore.join(", ")} fails before the fix.` : `Fix check failed: ${fix.why}.`);
+  return { code: v.ok && (!fix.applies || fix.ok) ? 0 : 1, lines };
+}
+
+/** Background mode: run until <state>/stop exists, then write <state>/result.json. */
+export async function background(dir, base, state, options = {}) {
+  mkdirSync(state, { recursive: true });
+  let out;
+  try { out = await prCheck(dir, base, () => existsSync(join(state, "stop")), options); }
+  catch (err) { out = { code: 1, lines: [`Break check stopped with an error: ${err?.stack ?? err}`] }; }
+  writeFileSync(join(state, "result.json"), JSON.stringify(out));
+  return out;
+}
+
+/** Tell the background run to stop and wait for its result (the fix check always finishes). */
+export async function result(state, { wait = 10 * 60 * 1000 } = {}) {
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "stop"), "");
+  const file = join(state, "result.json"), until = Date.now() + wait;
+  while (!existsSync(file)) {
+    if (Date.now() > until) return { code: 1, lines: [`Break check: no result in ${wait / 1000} s; it did not start or stopped without one.`] };
+    await new Promise(r => setTimeout(r, 100));
+  }
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function report({ code, lines }) {
   console.log(lines.join("\n"));
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n\n") + "\n");
-  process.exit(v.ok && (!fix.applies || fix.ok) ? 0 : 1);
+  return code;
+}
+
+async function main() {
+  if (arg("--nightly")) process.exit(await nightly(resolve(arg("--dir", ".")), Number(arg("--nightly"))));
+  if (arg("--result")) process.exit(report(await result(resolve(arg("--result")))));
+  const dir = resolve(arg("--dir", "."));
+  const base = arg("--base", process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : "origin/main");
+  const repo = process.env.GITHUB_REPOSITORY;
+  const options = {
+    max: Number(arg("--max", MAX_BREAKS)),
+    seed: process.env.GITHUB_SHA || sh("git", ["rev-parse", "HEAD"], dir).trim(),
+    must: repo ? parseMissed((await missedIssue(repo))?.body) : []
+  };
+  // Beside the tests, half the CPUs, so the tests keep theirs.
+  if (arg("--background")) { await background(dir, base, resolve(arg("--background")), { ...options, workers: Math.max(1, Math.floor(availableParallelism() / 2)) }); process.exit(0); }
+  process.exit(report(await prCheck(dir, base, Date.now() + Number(arg("--budget", 30)) * 1000, options)));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

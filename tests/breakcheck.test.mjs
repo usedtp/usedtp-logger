@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { addsFix, breakLine, breaks, changedLines, fixCheck, missedBody, parseMissed, shuffle, testsFor, untaggedFixes, verdict } from "../ci/breakcheck.mjs";
+import { addsFix, background, breakLine, breaks, changedLines, fixCheck, missedBody, parseMissed, result, shuffle, testsFor, untaggedFixes, verdict } from "../ci/breakcheck.mjs";
 
 const made = [];
 after(() => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
@@ -151,4 +151,37 @@ test("a line the nightly job listed, in a changed file, must be caught even when
 test("verdict fails when a must-catch line is missed, whatever the share caught", () => {
   const r = [...Array.from({ length: 19 }, () => ({ caught: true })), { caught: false, must: true }];
   assert.equal(verdict(r).ok, false);
+});
+
+test("beside the tests: the background run writes its result and --result passes it on", async () => {
+  const dir = repo({ "scripts/add.mjs": "export const x = 1;\n", "tests/add.test.mjs": ADD_CHECKED }, { "scripts/add.mjs": ADD });
+  const state = join(dir, ".state");
+  await background(dir, "base", state, { seed: "s" });
+  const r = await result(state);
+  assert.equal(r.code, 0);
+  assert.match(r.lines[0], /^Break check: 1 of 1 breaks caught/);
+});
+
+test("beside the tests: told to stop before it starts, it makes no break, and an untested break still fails", async () => {
+  const caught = repo({ "scripts/add.mjs": "export const x = 1;\n", "tests/add.test.mjs": ADD_UNCHECKED }, { "scripts/add.mjs": ADD });
+  const state = join(caught, ".state");
+  mkdirSync(state); writeFileSync(join(state, "stop"), "");
+  await background(caught, "base", state, { seed: "s" });
+  assert.match((await result(state)).lines[0], /^Break check: 0 of 0 breaks caught/);
+  const missed = join(caught, ".state2");
+  await background(caught, "base", missed, { seed: "s" });
+  assert.equal((await result(missed)).code, 1, "a break no test notices fails when there was time to make it");
+});
+
+test("--result with no background run fails and says so", async () => {
+  const r = await result(join(mkdtempSync(join(tmpdir(), "usedtp-breaks-")), "none"), { wait: 0 });
+  assert.equal(r.code, 1);
+  assert.match(r.lines[0], /no result/);
+});
+
+test("a deadline given as a function stops the breaks the moment it turns true", async () => {
+  const dir = repo({ "scripts/add.mjs": "export const x = 1;\n", "tests/add.test.mjs": ADD_CHECKED }, { "scripts/add.mjs": ADD });
+  let calls = 0;
+  const { results } = await breaks(dir, "base", () => ++calls > 1, 20, "s");
+  assert.deepEqual(results, [], "the break being tested when time ran out is left out");
 });
