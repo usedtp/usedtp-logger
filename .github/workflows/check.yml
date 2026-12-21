@@ -28,39 +28,41 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - name: Get shared CI scripts
-        if: github.repository != 'usedtp/usedtp-logger'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: usedtp/usedtp-logger
-          ref: ${{ inputs.ci-ref }}
-          path: .usedtp-ci
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      # Each step is ci/check.mjs, the same script `npm run check` runs locally. Few steps: each step costs the runner
-      # about half a second to start, so the quick ones share one (1.22.0).
-      - name: Syntax, lint, 2024 rules only, live steps, test quality, process changes
-        run: |
-          CI_DIR="${{ github.repository == 'usedtp/usedtp-logger' && '.' || '.usedtp-ci' }}"
-          echo "CI_DIR=$CI_DIR" >> "$GITHUB_ENV"
-          USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only syntax,lint,rules2024,livesteps,testquality,improvements
-      # On a pull request the break check starts here in the background, beside the tests, and is stopped when they
-      # end, so no merge waits longer; 9 in 10 of its breaks must make a test fail. See ci/breakcheck.mjs.
-      - name: Install test dependencies (and start the break check and fix check beside the tests)
+      # The CI scripts come from the repo's own devDependency usedtp-logger, pinned to the same commit as ci-ref (no
+      # second checkout). Lint, and on a pull request the break check, run in the background beside the next step and
+      # report in the last one, so the check takes no longer than before 1.18.0 (1.23.0). The break check breaks the
+      # pull request's changed lines on purpose; 9 in 10 must make a test fail. See ci/breakcheck.mjs.
+      - name: Install test dependencies, then start lint and the break check beside the other checks
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if jq -e '.devDependencies // .dependencies' package.json >/dev/null; then npm install --no-audit --no-fund; fi
+          if [ "${{ github.repository }}" = "usedtp/usedtp-logger" ]; then CI_DIR=.; else
+            CI_DIR=node_modules/usedtp-logger
+            [ -f "$CI_DIR/ci/check.mjs" ] || { echo "Add usedtp-logger to devDependencies, pinned to the commit in ci-ref."; exit 1; }
+            REF="${{ inputs.ci-ref }}"
+            if [ "${#REF}" = 40 ] && ! grep -q "$REF" package-lock.json; then echo "package.json pins usedtp-logger to another commit than ci-ref ($REF); use the same one."; exit 1; fi
+          fi
+          echo "CI_DIR=$CI_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bg"
+          (USEDTP_LINT_DIR="$RUNNER_TEMP/lint" node "$CI_DIR/ci/check.mjs" --only lint > "$RUNNER_TEMP/bg/lint.log" 2>&1; echo $? > "$RUNNER_TEMP/bg/lint.code") &
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             nohup node "$CI_DIR/ci/breakcheck.mjs" --background "$RUNNER_TEMP/breaks" > "$RUNNER_TEMP/breaks.log" 2>&1 &
           fi
-      - name: Tests
-        run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only tests
-      # Coverage only in a repo that commits coverage-baseline.json; it reads what the Tests step wrote.
-      - name: module.json and CHANGELOG, coverage floor, break check and fix check
+      - name: Syntax, 2024 rules only, live steps, test quality, process changes, tests
+        run: USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only syntax,rules2024,livesteps,testquality,improvements,tests
+      # Coverage only in a repo that commits coverage-baseline.json; it reads what the step above wrote.
+      - name: module.json and CHANGELOG, coverage floor, lint, break check and fix check
         run: |
-          USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only module,coverage
+          ok=0
+          USEDTP_COVERAGE_DIR="$RUNNER_TEMP/coverage" node "$CI_DIR/ci/check.mjs" --only module,coverage || ok=1
+          for i in $(seq 1 6000); do [ -f "$RUNNER_TEMP/bg/lint.code" ] && break; sleep 0.1; done
+          echo "lint:"; cat "$RUNNER_TEMP/bg/lint.log"
+          [ "$(cat "$RUNNER_TEMP/bg/lint.code" 2>/dev/null)" = "0" ] || ok=1
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            node "$CI_DIR/ci/breakcheck.mjs" --result "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks.log"; exit 1; }
+            node "$CI_DIR/ci/breakcheck.mjs" --result "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks.log"; ok=1; }
           fi
+          exit $ok

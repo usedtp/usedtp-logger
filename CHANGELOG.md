@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.23.0
+- CI: the shared check is quicker than before 1.18.0. Lint, the slowest quick check, now runs in the background beside the tests, as the break check does, and reports in the last step. The CI scripts come from the repo's own usedtp-logger devDependency instead of a second checkout; the check fails if that devDependency is pinned to another commit than `ci-ref`. Nothing is checked less.
+
 ## 1.22.0
 - CI: the shared check has 4 steps after setup instead of 12, so a merge waits about as long as before 1.18.0. GitHub's runner takes about half a second to start each step: the quick checks (syntax, lint, 2024 rules, live steps, test quality, process changes) now run in one step, the break check starts in the install step and gives its result in the last step. Nothing is checked less.
 - `ci/check.mjs --only` takes several steps at once: `--only syntax,lint`.
