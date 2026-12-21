@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.21.0
+- CI: the break check no longer makes a merge wait longer. Since 1.18.0 it ran as a second job that "check" waited for. In a small module that job's own start-up took longer than the module's whole check: Wall Movement Toggle's check went from about 12 seconds to 22 and then 31. Its time limit also read the check's recent times, which now included that wait, so the limit grew with every run. Now it runs in the background of the check job itself, beside the tests, and is told to stop when the check's own steps end. The fix check still always runs to the end.
+- CI: the "breaks" job is gone, and the shared check no longer needs `actions: read` (callers that grant it need no change).
+
 ## 1.20.1
 - Self-test: the find2024 step looks up the Dagger, the item the kit suite already copies from dnd5e's 2024 equipment, so the step rests on a name proven in a real world.
 
