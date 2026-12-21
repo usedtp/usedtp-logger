@@ -1,3 +1,5 @@
+import { dnd5e2024 } from "./dnd5e-2024.mjs";
+
 // Kit v2 parts that the module repos first wrote for themselves (their KIT-GAP lines), in the shapes they used.
 // installWorld calls installMore(env, kit) once the documents and collections exist. Every getter here is
 // configurable and every global is a plain property, so a helper that still sets its own version replaces the kit's.
@@ -270,6 +272,31 @@ export function installMore(e, kit) {
     item.system.activities.set(aid, act);
     return act;
   };
+  /**
+   * An item's stored activities ({ [id]: data }, as in a compendium or a .json export) made into the collection a live
+   * item has (item.system.activities.get(id), iteration over the activities, fromUuid of each). Returns the item.
+   */
+  e.liveActivities = item => {
+    const stored = item?.system?.activities;
+    if (!stored || stored instanceof kit.Collection) return item;
+    const list = Array.isArray(stored) ? stored : Object.entries(stored).map(([_id, a]) => ({ _id, ...a }));
+    delete item.system.activities;
+    for (const a of list) e.activity(item, structuredClone(a));
+    return item;
+  };
+  /**
+   * An actor from dnd5e's own 2024 monsters (dnd5e-2024.mjs), as Foundry loads it: a new _id as on import, the items with
+   * live activities. data overrides top-level fields: env.actor2024("Wolf", { name: "Test Wolf", owners: ["p1"] }).
+   */
+  e.actor2024 = (name, { pick, ...data } = {}) => {
+    const src = dnd5e2024("monsters", name, pick);
+    delete src._id;
+    const a = e.actor({ ...src, ...data });
+    for (const it of a.items) e.liveActivities(it);
+    return a;
+  };
+  /** An item from a dnd5e 2024 pack on an actor (or a world item when actor is null), with live activities. */
+  e.item2024 = (actor, pack, name, { pick, ...data } = {}) => e.liveActivities(e.item(actor, { ...dnd5e2024(pack, name, pick), ...data }));
   /** An active effect on an actor or item (no hooks, as the other builders). */
   e.effect = (parent, { name = "Effect", disabled = false, changes = [], statuses = [], ...data } = {}) => {
     const ef = new kit.ActiveEffect({ name, disabled, changes, statuses, description: "", duration: {}, ...data }, { parent });

@@ -19,6 +19,7 @@ export const KINDS = {
   noCheck: "a test with no check in it (assert, expect, throws, rejects)",
   realWaits: "a real wait over 50 ms in a test; use fake timers",
   moduleWaits: "a fixed wait (setTimeout) in module code; wait for the state it needs",
+  handBuiltData: "game data written by hand in a test data file (.json, .yml) or with a quoted key (`\"system\": {`); load monsters, items and spells with dnd5e2024() or env.actor2024() from the test kit",
   rawPosition: "a token's x, y or elevation read by hand; use UsedtpLogger.doors.savedPosition(token): on v14 they follow the move animation",
   rawActiveGM: "game.users.activeGM used by hand; use UsedtpLogger.doors.isActiveGM()",
   rawVisible: "Token#isVisible used by hand; use UsedtpLogger.doors.canSee(token)",
@@ -76,11 +77,18 @@ const CHECKS = /\bassert\b|\bexpect\s*\(|\.(equal|deepEqual|strictEqual|ok|match
 /** Counts of each kind in one repo, with where each was found. */
 export function counts(dir) {
   const tests = walk(join(dir, "tests"), p => /\.m?js$/.test(p));
+  const data = walk(join(dir, "tests"), p => /\.(json|ya?ml)$/i.test(p));
   const testFiles = tests.filter(p => /\.test\.m?js$/.test(p));
   const scripts = walk(join(dir, "scripts"), p => /\.m?js$/.test(p) && !/(^|\/)(selftest|scenarios)[\w-]*\.mjs$|-suite\.mjs$|\/selftest\//.test(p));
   const found = Object.fromEntries(Object.keys(KINDS).map(k => [k, []]));
   const add = (kind, file, src, re) => { for (const _ of src.matchAll(re)) found[kind].push(relative(dir, file)); };
-  for (const f of tests) add("handBuilt", f, readFileSync(f, "utf8"), /\bsystem\s*:\s*\{/g);
+  for (const f of tests) {
+    const src = readFileSync(f, "utf8");
+    add("handBuilt", f, src, /\bsystem\s*:\s*\{/g);
+    add("handBuiltData", f, src, /["'`]system["'`]\s*:\s*\{/g);
+  }
+  // Data files next to the tests: each document's system block, in JSON or YAML (1.24.0; before, these were not read).
+  for (const f of data) add("handBuiltData", f, readFileSync(f, "utf8"), /"system"\s*:\s*\{|^[ \t-]*system[ \t]*:[ \t]*(?:\{|$)/gm);
   for (const f of testFiles) {
     const src = readFileSync(f, "utf8");
     add("ownFakes", f, src, /\b(?:globalThis|global)\s*(?:\.\s*(?:game|ui|Hooks|foundry|CONFIG)|\[\s*["'](?:game|ui|Hooks|foundry|CONFIG)["']\s*\])\s*=(?!=)/g);
