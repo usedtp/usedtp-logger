@@ -1,7 +1,14 @@
 {
   "repos": [
-    "usedtp/usedtp-logger", "usedtp/light-cantrip", "usedtp/dark-vision-check", "usedtp/roll-lessons", "usedtp/flight-plan",
-    "usedtp/wm5e-auto-masteries", "usedtp/wall_toggle", "usedtp/table-check", "usedtp/table-rules"
+    "usedtp/usedtp-logger",
+    "usedtp/light-cantrip",
+    "usedtp/dark-vision-check",
+    "usedtp/roll-lessons",
+    "usedtp/flight-plan",
+    "usedtp/wm5e-auto-masteries",
+    "usedtp/wall_toggle",
+    "usedtp/table-check",
+    "usedtp/table-rules"
   ],
   "changes": [
     {
@@ -29,6 +36,19 @@
       "judge": "2027-01-04",
       "status": "open",
       "basis": "hand-built dnd5e data in the 9 repos' tests on Dec 20: 340 places"
+    },
+    {
+      "id": "doors",
+      "what": "Shared Foundry doors and raw-use counts (usedtp Logger 1.20.0)",
+      "commit": "f7c1719ef135217a3741473b0e76f8ffe2112a8e",
+      "measure": "fixes:same fault in several modules",
+      "before": 1.7,
+      "target": 1,
+      "better": "down",
+      "since": "2026-12-21",
+      "judge": "2027-01-04",
+      "status": "open",
+      "basis": "17 of 127 fixes from Oct 12 to Dec 20 were the same fault made in several modules at once: 1.7 a week"
     }
   ]
 }
