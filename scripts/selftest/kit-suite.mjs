@@ -2,6 +2,8 @@ import { crudDiff, crudProbe } from "./crud-probe.mjs";
 import { items2014 } from "../rules2024.mjs";
 import { planSwap } from "../swap2014.mjs";
 import { MODULE_ID, getLogger, sandboxActors } from "./env.mjs";
+import { savedPosition, isActiveGM, canSee, saveJSON, toGMs, gmIds, find2024 } from "../doors.mjs";
+import { isItem2014 } from "../rules2024.mjs";
 
 export async function kitSuite(t) {
   // The 2024 rules are the rule set (1.16.0). These two steps catch a world that would hand modules 2014 content.
@@ -73,6 +75,39 @@ export async function kitSuite(t) {
     place: [[tok, 1, 1]],
     expect: [[() => tok._source.x === 100 && tok._source.y === 100 && tok.x === 100 && tok.y === 100, () => `token at 1,1 stored and shown; ${t.where(tok)}, shown ${tok.x},${tok.y}`]],
     never: [[() => tok._source.x !== 100, () => `the token moved off 1,1: ${t.where(tok)}`, 500]]
+  });
+
+  // Doors (1.20.0): each door checked on real Foundry and dnd5e, where the Node tests can only follow the API pages.
+  const door = {};
+  await t.check("Doors: savedPosition gives where a moving token is saved, right after the update and before it is drawn there", {
+    place: [[tok, 1, 1]],
+    do: [async () => { await tok.update({ x: 900 }); door.saved = savedPosition(tok); door.drawn = tok.x; }],
+    expect: [[() => door.saved?.x === 900 && door.saved?.y === 100, () => `saved ${JSON.stringify(door.saved)}; token x right after the update ${door.drawn}`]]
+  });
+  await t.check("Doors: isActiveGM and canSee answer for the GM running the self-test", {
+    expect: [
+      [() => isActiveGM() === true, () => `isActiveGM ${isActiveGM()}; active GM ${game.users.activeGM?.name ?? "none"}`],
+      [() => typeof tok.object?.isVisible === "boolean" && canSee(tok) === true, () => `Token#isVisible ${tok.object?.isVisible}; canSee ${canSee(tok)}`]
+    ]
+  });
+  await t.check("Doors: saveJSON makes its folder and saves a file the server lists", {
+    do: [async () => {
+      await saveJSON("usedtp-logs/usedtp-logger/door-check", "door-check.json", { at: Date.now() });
+      const FP = foundry.applications.apps.FilePicker.implementation ?? foundry.applications.apps.FilePicker;
+      door.files = (await FP.browse("data", "usedtp-logs/usedtp-logger/door-check")).files ?? [];
+    }],
+    expect: [[() => door.files.some(f => f.endsWith("/door-check.json")), () => `files listed: ${door.files.join(", ") || "none"}`]]
+  });
+  await t.check("Doors: toGMs makes a card only the GMs get, even from data that named another whisper", {
+    do: [async () => {
+      const player = game.users.find(u => !u.isGM);
+      door.card = await ChatMessage.implementation.create(toGMs({ content: "<p>usedtp door check</p>", whisper: player ? [player.id] : [] }));
+    }],
+    expect: [[() => JSON.stringify([...(door.card?.whisper ?? [])].sort()) === JSON.stringify(gmIds().sort()), () => `whisper ${JSON.stringify(door.card?.whisper)}; GMs ${JSON.stringify(gmIds())}`]]
+  });
+  await t.check("Doors: find2024 finds the 2024 Torch in dnd5e's 2024 equipment", {
+    do: [async () => { door.torch = await find2024("Item", "Torch"); }],
+    expect: [[() => door.torch?.pack === "dnd5e.equipment24" && !isItem2014(door.torch), () => `found ${door.torch?.name ?? "nothing"} in ${door.torch?.pack ?? "no compendium"}, rules ${door.torch?.system?.source?.rules}`]]
   });
 
   await t.step("Kit: wallAt makes a wall at grid squares on the sandbox scene", async () => {

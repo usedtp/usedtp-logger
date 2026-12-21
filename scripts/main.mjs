@@ -5,6 +5,7 @@ import { registerGMRequest, requestGM } from "./gm-request.mjs";
 import * as digest from "./digest.mjs";
 import { isPack2014, isPack2024, packs2024 } from "./rules2024.mjs";
 import { swap2014 } from "./swap2014.mjs";
+import { doors } from "./doors.mjs";
 
 const { MODULE_ID } = core;
 
@@ -34,6 +35,8 @@ const api = {
   /** The 2024 rules are the rule set: which dnd5e compendiums are 2024 content (rules2024.mjs). */
   rules2024: { isPack2014, isPack2024, packs: (documentName = null) => packs2024(game.packs, documentName) },
   swap2014: (options = {}) => swap2014(options),
+  /** One tested way to do each Foundry job that gave the same bug in several modules (doors.mjs). */
+  doors,
   selfTest: {
     register: selfTest.register,
     run: (options = {}) => selfTest.runPending(options),
@@ -91,20 +94,22 @@ Hooks.once("init", () => {
   Hooks.callAll("usedtpLogger.ready", api);
 });
 
-Hooks.once("ready", () => {
+/** What the ready hook runs. Tests pass stand-ins for the self-test runner, the digest and the page's listeners. */
+export function onReady({ tests = selfTest, digests = digest, listen = (type, fn) => globalThis.addEventListener?.(type, fn) } = {}) {
   setTimeout(() => core.resendQueued(), 3000);
   Hooks.on("userConnected", (user, connected) => core.onUserConnected(user, connected));
-  globalThis.addEventListener?.("beforeunload", () => { core.flush(); digest.touchSession(); });
-  Hooks.on("renderChatMessageHTML", (message, html) => digest.bindCard(message, html));
+  listen("beforeunload", () => { core.flush(); digests.touchSession(); });
+  Hooks.on("renderChatMessageHTML", (message, html) => digests.bindCard(message, html));
   setTimeout(() => {
     const log = core.get(MODULE_ID);
-    log.guard("session digest", () => digest.startSession({ auto: game.settings.get(MODULE_ID, "digestAuto") !== false }), { notify: false });
+    log.guard("session digest", () => digests.startSession({ auto: game.settings.get(MODULE_ID, "digestAuto") !== false }), { notify: false });
   }, 5000);
   try {
-    selfTest.register(MODULE_ID, selfTest.kitSuite, { title: "usedtp Logger" });
+    tests.register(MODULE_ID, tests.kitSuite, { title: "usedtp Logger" });
   } catch (err) {
     core.get(MODULE_ID).error("self-test suite not registered", err);
   }
-  selfTest.recover().catch(err => core.get(MODULE_ID).error("self-test recover failed", err));
-  selfTest.scheduleAutoRun();
-});
+  tests.recover().catch(err => core.get(MODULE_ID).error("self-test recover failed", err));
+  tests.scheduleAutoRun();
+}
+Hooks.once("ready", () => onReady());

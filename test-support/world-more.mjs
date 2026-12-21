@@ -9,7 +9,7 @@
 //  - foundry.applications.api: ApplicationV2, HandlebarsApplicationMixin, DialogV2 (prompt, wait, confirm, query)
 //    answered from env.dialogAnswers, recorded in env.dialogs.
 //  - foundry.utils.getRoute and Color; Roll.replaceFormulaData and Roll.safeEval.
-//  - ChatMessage.getSpeakerActor and getWhisperRecipients.
+//  - ChatMessage.getSpeakerActor, getWhisperRecipients and applyMode.
 //  - dnd5e: CONFIG.DND5E basics, env.activity (Activity uuids), env.card (dnd5e chat card flags), env.effect.
 
 /** Foundry v14 constants the modules read. Only keys a test has not set already are added. */
@@ -107,6 +107,20 @@ export function getWhisperRecipients(name) {
   if (n === "gm" || n === "dm") return users.filter(u => u.isGM);
   if (n === "players") return users.filter(u => !u.isGM);
   return users.filter(u => String(u.name).toLowerCase() === n);
+}
+
+/**
+ * ChatMessage.applyMode(chatData, mode) as the v14 API page gives it: public clears the whisper list; self whispers to
+ * the user; gm and blind whisper to the GMs unless a whisper list is already there, blind also sets blind.
+ */
+export function applyMode(chatData, mode = "public") {
+  const users = globalThis.game.users;
+  const gms = () => (chatData.whisper?.length ? chatData.whisper : users.filter(u => u.isGM).map(u => u.id));
+  if (mode === "public") return Object.assign(chatData, { whisper: [], blind: false });
+  if (mode === "self") return Object.assign(chatData, { whisper: [globalThis.game.user.id], blind: false });
+  if (mode === "gm") return Object.assign(chatData, { whisper: gms(), blind: false });
+  if (mode === "blind") return Object.assign(chatData, { whisper: gms(), blind: true });
+  return chatData;
 }
 
 /**
@@ -234,6 +248,7 @@ export function installMore(e, kit) {
   kit.Roll.safeEval = safeEval;
   kit.ChatMessage.getSpeakerActor = getSpeakerActor;
   kit.ChatMessage.getWhisperRecipients = getWhisperRecipients;
+  kit.ChatMessage.applyMode = applyMode;
 
   // dnd5e.
   if ((g.system?.id ?? "dnd5e") === "dnd5e") globalThis.CONFIG.DND5E = DND5E();

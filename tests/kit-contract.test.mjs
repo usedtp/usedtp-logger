@@ -76,12 +76,14 @@ test("the kit's logger API has the calls modules use, and each one exists on the
   const paths = (o, pre = "") => Object.entries(o).flatMap(([k, v]) =>
     v && typeof v === "object" ? paths(v, `${pre}${k}.`) : typeof v === "function" ? [`${pre}${k}`] : []);
   const kitPaths = paths(kit).sort();
-  assert.deepEqual(kitPaths, ["forModule", "get", "gm.register", "gm.request", "register", "selfTest.isSandbox", "selfTest.register"]);
+  const doorNames = ["canSee", "find2024", "gmIds", "inViewLimit", "isActiveGM", "saveJSON", "savedPosition", "toGMs"].map(d => `doors.${d}`);
+  assert.deepEqual(kitPaths, [...doorNames, "forModule", "get", "gm.register", "gm.request", "register", "selfTest.isSandbox", "selfTest.register"]);
   for (const p of kitPaths) {
     const fn = p.split(".").reduce((o, k) => o?.[k], real);
     assert.equal(typeof fn, "function", `the real API has no ${p}`);
   }
   assert.equal(kit.gm.register, real.gm.register, "the kit runs the real GM request helper");
+  assert.equal(kit.doors, real.doors, "the kit runs the real doors");
 });
 
 test("create, update with -= and delete on the kit match what the live self-test expects from Foundry", async () => {
